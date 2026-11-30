@@ -1479,15 +1479,18 @@ Objects:  {{"
         let objects = [
             quad(""),
             model(20, "Quad", ""),
-            format!("	Material: 30, \"Material::M\", \"\" {{
+            format!(
+                "	Material: 30, \"Material::M\", \"\" {{
 		Properties70:  {{
 {own}
 		}}
 	}}
-"),
+"
+            ),
         ]
         .concat();
-        let text = ascii(&objects, &links(&[(10, 20), (20, 0), (30, 20)], &[])).replacen("Objects:  {", &template(factor), 1);
+        let text =
+            ascii(&objects, &links(&[(10, 20), (20, 0), (30, 20)], &[])).replacen("Objects:  {", &template(factor), 1);
         let material = read(&text).json()["materials"][0].clone();
         number(&material["pbrMetallicRoughness"]["baseColorFactor"][3], 1.0)
     };
