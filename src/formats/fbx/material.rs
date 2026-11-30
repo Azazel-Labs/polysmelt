@@ -411,8 +411,10 @@ type Read = (Full, Option<String>, Vec<(TexField, String)>);
 /// transparency by itself, as the writers that give only it mean, except a factor of 1: the color it scales is
 /// black unless given, so that material is opaque, not invisible. This is the reading Blender's FBX importer
 /// and three.js's `FBXLoader` settle on too (a factor of exactly 1 or 0 decides nothing; the color does).
+/// A material that gives its color but not the factor scaling it takes the factor from the file's template, as
+/// the FBX SDK does: Blender's exporter writes each material a white color over a template factor of 0, which
+/// is opaque. A template's factor with no color of the material's own is no statement about it.
 fn transparency(p: &Props<'_>) -> f64 {
-    let factor = p.own_scalar("TransparencyFactor").map(|f| f.clamp(0.0, 1.0));
     let color = p.own.get("TransparentColor").filter(|v| v.len() >= 3).map(|v| {
         let sum: f64 = v[..3]
             .iter()
@@ -420,6 +422,10 @@ fn transparency(p: &Props<'_>) -> f64 {
             .sum();
         sum / 3.0
     });
+    let factor = p
+        .own_scalar("TransparencyFactor")
+        .or_else(|| color.and_then(|_| scalar(p, "TransparencyFactor")))
+        .map(|f| f.clamp(0.0, 1.0));
     match (factor, color) {
         (Some(f), Some(c)) => f * c,
         (None, Some(c)) => c,

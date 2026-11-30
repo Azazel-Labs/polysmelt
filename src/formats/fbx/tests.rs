@@ -1459,6 +1459,46 @@ fn transparency_is_the_factor_times_the_color() {
 }
 
 #[test]
+fn a_transparent_color_without_a_factor_is_scaled_by_the_templates() {
+    // Blender's exporter: each material a white transparent color, the factor (0) left to the template.
+    let template = |factor: &str| {
+        format!(
+            "Definitions:  {{
+	ObjectType: \"Material\" {{
+		PropertyTemplate: \"FbxSurfacePhong\" {{
+			Properties70:  {{
+				P: \"TransparencyFactor\", \"Number\", \"\", \"A\",{factor}
+			}}
+		}}
+	}}
+}}
+Objects:  {{"
+        )
+    };
+    let alpha = |own: &str, factor: &str| {
+        let objects = [
+            quad(""),
+            model(20, "Quad", ""),
+            format!("	Material: 30, \"Material::M\", \"\" {{
+		Properties70:  {{
+{own}
+		}}
+	}}
+"),
+        ]
+        .concat();
+        let text = ascii(&objects, &links(&[(10, 20), (20, 0), (30, 20)], &[])).replacen("Objects:  {", &template(factor), 1);
+        let material = read(&text).json()["materials"][0].clone();
+        number(&material["pbrMetallicRoughness"]["baseColorFactor"][3], 1.0)
+    };
+    assert_eq!(alpha(&prop("TransparentColor", "1,1,1"), "0"), 1.0);
+    let a = alpha(&prop("TransparentColor", "1,1,1"), "0.25");
+    assert!((a - 0.75).abs() < 1e-6, "{a}");
+    // A template's factor alone says nothing about a material that gives no color.
+    assert_eq!(alpha(&prop("DiffuseColor", "1,0,0"), "0.5"), 1.0);
+}
+
+#[test]
 fn ascii_fbx_6_without_its_version_comment_is_refused_as_too_old() {
     let old = ascii("", "")
         .replace("; FBX 7.4.0 project file\n", "")
