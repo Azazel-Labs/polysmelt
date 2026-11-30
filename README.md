@@ -1,12 +1,20 @@
+<div align="center">
+
 # polysmelt
+
+[![CI](https://github.com/Azazel-Labs/polysmelt/actions/workflows/ci.yml/badge.svg)](https://github.com/Azazel-Labs/polysmelt/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/polysmelt.svg)](https://crates.io/crates/polysmelt)
+[![docs.rs](https://img.shields.io/docsrs/polysmelt)](https://docs.rs/polysmelt)
+[![Rust 1.96+](https://img.shields.io/badge/rust-1.96%2B-orange?logo=rust)](https://www.rust-lang.org)
+[![License: MIT-0](https://img.shields.io/badge/license-MIT--0-blue)](LICENSE)
+[![Discord](https://img.shields.io/badge/discord-join-5865F2?logo=discord&logoColor=white)](https://discord.gg/zf9ncS4EW)
+[![Demo](https://img.shields.io/badge/demo-try_it_in_your_browser-8a2be2)](https://azazel-labs.github.io/polysmelt/)
+
+</div>
 
 <p align="center"><a href="https://azazel-labs.github.io/polysmelt/"><img src="https://raw.githubusercontent.com/Azazel-Labs/polysmelt/main/media/hero.png" alt="polysmelt: 60+ 3D formats in, clean glTF out" width="100%"></a></p>
 
 <p align="center"><b><a href="https://azazel-labs.github.io/polysmelt/">Try it in your browser</a></b>: drop in a model or a folder and polysmelt reads it, lights it, plays its animations and hands it back as GLB.</p>
-
-[![crates.io](https://img.shields.io/crates/v/polysmelt.svg)](https://crates.io/crates/polysmelt)
-[![docs.rs](https://img.shields.io/docsrs/polysmelt)](https://docs.rs/polysmelt)
-[![CI](https://github.com/Azazel-Labs/polysmelt/actions/workflows/ci.yml/badge.svg)](https://github.com/Azazel-Labs/polysmelt/actions/workflows/ci.yml)
 
 **polysmelt reads more than 60 3D formats into one glTF 2.0 document, in pure Rust.** FBX,
 USD, COLLADA, OBJ and 3DS; game formats from Quake to MikuMikuDance; motion capture; lidar
