@@ -953,6 +953,53 @@ fn draco_compressed_accessors_read_as_their_stream_decodes() {
     );
 }
 
+#[cfg(feature = "draco")]
+#[test]
+fn an_accessor_draco_primitives_share_keeps_each_ones_data() {
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/gltf/khronos_lantern_draco/Lantern.gltf");
+    let dir = path.parent().unwrap();
+    let load = || crate::formats::load(&path, "gltf", &Folder::new(dir), Keep::ALL).unwrap();
+    let mut plain = load();
+    plain.decode().unwrap();
+    // As an exporter that shares accessors writes it: the second and third primitives name the first's indices, and
+    // the third its positions too, though their streams decode to their own.
+    let mut shared = load();
+    shared.json_mut()["meshes"][1]["primitives"][0]["indices"] = serde_json::json!(0);
+    shared.json_mut()["meshes"][2]["primitives"][0]["indices"] = serde_json::json!(0);
+    shared.json_mut()["meshes"][2]["primitives"][0]["attributes"]["POSITION"] = serde_json::json!(4);
+    shared.decode().unwrap();
+    let at = |doc: &crate::Document, m: usize, key: &str| {
+        let p = &doc.json()["meshes"][m]["primitives"][0];
+        let a = if key == "indices" {
+            &p[key]
+        } else {
+            &p["attributes"][key]
+        };
+        usize::try_from(a.as_u64().unwrap()).unwrap()
+    };
+    for m in 0..3 {
+        assert_eq!(
+            shared.read_indices(at(&shared, m, "indices")).unwrap(),
+            plain.read_indices(at(&plain, m, "indices")).unwrap(),
+            "mesh {m}'s indices"
+        );
+        assert_eq!(
+            shared.read_floats(at(&shared, m, "POSITION")).unwrap(),
+            plain.read_floats(at(&plain, m, "POSITION")).unwrap(),
+            "mesh {m}'s positions"
+        );
+    }
+    assert_eq!(shared.counts().triangles, plain.counts().triangles);
+    // The first primitive keeps the accessors; only those that decode differently get copies.
+    assert_eq!(at(&shared, 0, "indices"), 0);
+    assert_eq!(at(&shared, 0, "POSITION"), 4);
+    assert_eq!(
+        shared.json()["accessors"].as_array().unwrap().len(),
+        plain.json()["accessors"].as_array().unwrap().len() + 3
+    );
+}
+
 #[test]
 fn a_volumes_thickness_scales_with_its_node() {
     let prim =

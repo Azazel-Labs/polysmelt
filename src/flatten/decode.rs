@@ -33,6 +33,10 @@ struct Data {
 struct Plan {
     views: BTreeMap<usize, Vec<u8>>,
     accessors: BTreeMap<usize, Data>,
+    /// Accessors added for primitives that share one with another whose Draco stream decodes
+    /// to different data: the primitive (counted across every mesh), its attribute (or
+    /// `indices`), the accessor it shared, and its own, numbered after the document's.
+    split: Vec<(usize, String, usize, usize)>,
 }
 
 impl Document {
@@ -42,7 +46,9 @@ impl Document {
     ///   decoded;
     /// - Draco-compressed primitives (`KHR_draco_mesh_compression`, with the `draco` feature)
     ///   decoded into accessors of their own, attributes as floats (integer ones, such as
-    ///   `JOINTS_n`, in their declared component type) and indices as declared;
+    ///   `JOINTS_n`, in their declared component type) and indices as declared. An accessor
+    ///   primitives share (as exporters do for indices of the same count) is decoded once when
+    ///   their streams agree on it, and otherwise copied, so each primitive keeps its own data;
     /// - quantized `POSITION`, `NORMAL`, `TANGENT` and `TEXCOORD_n` accessors
     ///   (`KHR_mesh_quantization`), morph targets' included, converted to floats with the same
     ///   values a reader would see, and their bounds recomputed. Node transforms are kept, so a
@@ -110,7 +116,9 @@ fn read(doc: &Document) -> Result<Plan> {
 
     // Draco: which stream each accessor was decoded from, so one shared by primitives decodes once.
     let mut source: HashMap<usize, usize> = HashMap::new();
-    for p in primitives(json) {
+    #[cfg(feature = "draco")]
+    let declared_accessors = list(json, "accessors").len();
+    for (at, p) in primitives(json).enumerate() {
         let Some(ext) = p.get("extensions").and_then(|e| e.get(DRACO)) else {
             continue;
         };
@@ -121,23 +129,37 @@ fn read(doc: &Document) -> Result<Plan> {
             r.draco.clear();
             r.decode_draco(ext, &attrs, index(p, "indices"))?;
             for (acc, bytes, _, n) in std::mem::take(&mut r.draco) {
-                match source.insert(acc, view) {
-                    Some(v) if v != view => {
-                        bail!(Corrupt, "glTF accessor {acc} is decoded from two Draco streams")
-                    }
-                    Some(_) => continue,
-                    None => {}
+                if source.get(&acc) == Some(&view) {
+                    continue;
                 }
                 let is_indices = index(p, "indices") == Some(acc);
                 let declared = r.get("accessors", acc)?;
-                plan.accessors
-                    .insert(acc, from_draco(declared, &bytes, n, is_indices, &attrs, acc));
+                let data = from_draco(declared, &bytes, n, is_indices, &attrs, acc);
+                let Some(first) = plan.accessors.get(&acc) else {
+                    source.insert(acc, view);
+                    plan.accessors.insert(acc, data);
+                    continue;
+                };
+                if (first.ctype, first.count, &first.bytes) == (data.ctype, data.count, &data.bytes) {
+                    continue;
+                }
+                // Another stream's data for the same accessor: this primitive gets a copy of its own.
+                let key = if is_indices {
+                    "indices".to_owned()
+                } else {
+                    let names = attrs.as_object().into_iter().flatten();
+                    let mut named = names.filter(|(_, a)| a.as_u64() == u64::try_from(acc).ok());
+                    named.next().map(|(k, _)| k.clone()).unwrap_or_default()
+                };
+                let own = declared_accessors + plan.split.len();
+                plan.split.push((at, key, acc, own));
+                plan.accessors.insert(own, data);
             }
         }
         #[cfg(not(feature = "draco"))]
         {
             // Readable only from the uncompressed data some files carry beside the stream.
-            let _ = (&mut source, view);
+            let _ = (&mut source, view, at);
             let names = ext.get("attributes").and_then(Value::as_object);
             let accs = names
                 .into_iter()
@@ -348,6 +370,12 @@ fn apply(doc: &mut Document, plan: &Plan) {
         strip(v, &MESHOPT_EXTENSIONS);
     }
 
+    if let Some(list) = doc.base.get_mut("accessors").and_then(Value::as_array_mut) {
+        for (_, _, shared, _) in &plan.split {
+            let copy = list.get(*shared).cloned().unwrap_or(Value::Null);
+            list.push(copy);
+        }
+    }
     let mut new_views = Vec::new();
     for (a, d) in &plan.accessors {
         let at = place(&d.bytes);
@@ -385,7 +413,15 @@ fn apply(doc: &mut Document, plan: &Plan) {
         .flatten()
         .filter_map(|m| m.get_mut("primitives").and_then(Value::as_array_mut))
         .flatten();
-    for p in prims.filter_map(Value::as_object_mut) {
+    for (at, p) in prims.enumerate() {
+        let Some(p) = p.as_object_mut() else { continue };
+        for (_, key, _, own) in plan.split.iter().filter(|s| s.0 == at) {
+            if key == "indices" {
+                p.insert(key.clone(), json!(own));
+            } else if let Some(a) = p.get_mut("attributes").and_then(Value::as_object_mut) {
+                a.insert(key.clone(), json!(own));
+            }
+        }
         strip(p, &[DRACO]);
     }
 
