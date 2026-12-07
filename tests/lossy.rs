@@ -504,6 +504,37 @@ fn unquantized_streams_stay_exact() {
     }
 }
 
+/// Lossless compression encodes animation keys and inverse bind matrices as well as meshes;
+/// only the image stays raw, and every accessor decodes exactly.
+#[test]
+fn lossless_compression_covers_animations_and_skins() {
+    let input = model();
+    let packed = gltf::compress(&input).unwrap();
+    let (j, _) = parse(&packed);
+    let images: Vec<u64> = j["images"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|i| i["bufferView"].as_u64())
+        .collect();
+    for p in [
+        "/skins/0/inverseBindMatrices",
+        "/animations/0/samplers/0/input",
+        "/animations/0/samplers/0/output",
+    ] {
+        assert!(j.pointer(p).is_some(), "{p}");
+    }
+    for (i, v) in j["bufferViews"].as_array().unwrap().iter().enumerate() {
+        let encoded = v["extensions"]["EXT_meshopt_compression"].is_object();
+        assert_eq!(encoded, !images.contains(&(i as u64)), "view {i}: {v}");
+    }
+    let plain = gltf::decompress(&packed).unwrap();
+    let ((a, abin), (b, bbin)) = (parse(&input), parse(&plain));
+    for i in 0..a["accessors"].as_array().unwrap().len() {
+        assert_eq!(read(&a, &abin, i), read(&b, &bbin, i), "accessor {i}");
+    }
+}
+
 /// FNV-1a, for a short stand-in of a whole output.
 fn fnv(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, &b| {
@@ -529,7 +560,7 @@ fn output_is_the_same_everywhere() {
     // encoders write: bump `meshopt::ENCODER_VERSION` with it.
     assert_eq!(
         (fnv(&once), once.len(), polysmelt::meshopt::ENCODER_VERSION),
-        (9_641_223_743_930_263_497, 20144, 1),
+        (9_641_223_743_930_263_497, 20144, 2),
         "output changed"
     );
 }

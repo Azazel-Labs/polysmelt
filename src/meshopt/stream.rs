@@ -18,7 +18,7 @@ use crate::{Error, ErrorKind, Result};
 /// the same bytes on any platform and thread count, so it belongs in the key of any cache of
 /// encoded output. It changes whenever any of them writes different bytes for the same input,
 /// even when the result decodes the same.
-pub const ENCODER_VERSION: u32 = 1;
+pub const ENCODER_VERSION: u32 = 2;
 
 /// Bits of precision per kind of data, for [`quantize_stream`], [`encode_stream`] and
 /// [`gltf::CompressOptions::quantize`](crate::gltf::CompressOptions::quantize). 0 keeps that

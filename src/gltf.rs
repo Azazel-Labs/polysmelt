@@ -85,8 +85,8 @@ pub fn pack_glb_decompressed(gltf: &[u8], mut fetch: impl FnMut(&str) -> Result<
 
 /// Meshopt-compresses a GLB (or a self-contained `.gltf`) losslessly with
 /// `EXT_meshopt_compression`: triangle-list index views use the triangle codec, other index
-/// views the index codec, and vertex attribute views whose stride is a multiple of 4 the
-/// attribute codec (version 0), unfiltered. Triangles may come back starting at another corner
+/// views the index codec, and vertex attribute, animation key and inverse bind matrix views
+/// whose stride is a multiple of 4 the attribute codec (version 0), unfiltered. Triangles may come back starting at another corner
 /// (winding is kept); every other byte decodes exactly. Already-compressed input is
 /// decompressed first. The same as [`compress_with`] and [`CompressOptions::EXT`].
 ///
@@ -926,6 +926,16 @@ fn plan_compression(doc: &Doc, colors: bool) -> Result<Vec<Plan>> {
                 }
             }
         }
+    }
+    // Animation keys and inverse bind matrices go through the attribute codec too.
+    for anim in doc.list("animations") {
+        for s in anim.get("samplers").and_then(Value::as_array).into_iter().flatten() {
+            mark(s.get("input"), Use::Vertex(0, false));
+            mark(s.get("output"), Use::Vertex(0, false));
+        }
+    }
+    for skin in doc.list("skins") {
+        mark(skin.get("inverseBindMatrices"), Use::Vertex(0, false));
     }
     let mut plans: Vec<Option<Use>> = vec![None; views.len()];
     for (a, acc) in accessors.iter().enumerate() {

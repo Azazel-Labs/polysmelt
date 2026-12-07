@@ -2,6 +2,12 @@
 
 Breaking changes are allowed in minor releases until 1.0.
 
+## 0.24.1
+
+- Lossless `gltf::compress` and `compress_with` (without `quantize` or `reorder`) encode
+  animation keys and inverse bind matrices with the attribute codec too, as the lossy path
+  and gltfpack do, rather than leaving them raw. `meshopt::ENCODER_VERSION` is now 2.
+
 ## 0.24.0
 
 - Lossy meshopt compression, as gltfpack does it, in Rust. `gltf::compress_with` takes
