@@ -1,0 +1,12 @@
+{
+  "name": "polysmelt-meshopt-ref",
+  "private": true,
+  "description": "Checks polysmelt's meshopt output against meshoptimizer's own decoders, encoder, reorderMesh and gltfpack, and loads it in three.js",
+  "type": "module",
+  "dependencies": {
+    "gltfpack": "1.3.0",
+    "meshoptimizer": "1.3.0",
+    "three": "0.187.0",
+    "three-r183": "npm:three@0.183.0"
+  }
+}

@@ -2,6 +2,37 @@
 
 Breaking changes are allowed in minor releases until 1.0.
 
+## 0.24.0
+
+- Lossy meshopt compression, as gltfpack does it, in Rust. `gltf::compress_with` takes
+  `CompressOptions::quantize(Quantization)`: bits per kind of stream (positions, texture
+  coordinates, normals, tangents, colors, joint weights, morph target deltas, rotation,
+  translation and scale keys) and the exponent mode of each exponential stream, with gltfpack's
+  meanings and defaults. Positions and texture coordinates stay floats through the
+  `EXPONENTIAL` filter, so skinned and morphed meshes are quantized without changing any node,
+  skin or texture transform. Joint indices that fit a byte become bytes. Animation tracks whose
+  keys stay within 0.1 mm, 0.1 degree or 0.1% of their first keep one key. Streams of one kind
+  share a view and identical streams are stored once.
+- `CompressOptions::reorder(TriangleOrder)` welds identical vertices, gives unindexed triangle
+  lists indices and reorders meshes for the vertex cache, in strip order (smallest, gltfpack's
+  `-cc`) or cache order (`-c`), with either extension. `meshopt::reorder_mesh` does the same on
+  raw index lists and returns the vertex remap; `optimize_vertex_cache_with`,
+  `optimize_overdraw` and `optimize_vertex_fetch_remap` are public too.
+- `gltf::compress_report` returns per-view stats: semantic, count, bytes before, after
+  quantizing and after encoding, bits, filter, exponent mode and codec mode.
+- `meshopt::quantize_stream` and `meshopt::encode_stream`: the per-accessor step on its own,
+  returning the encoded bytes, the accessor that decodes them and their stats.
+- Deterministic output: the same input and options give the same bytes on every platform and
+  thread count. `meshopt::ENCODER_VERSION` changes whenever the encoders' bytes do, for cache
+  keys.
+- A `serde` feature (off by default) serializes `CompressOptions`, `Quantization` and the
+  report; fields left out take their defaults.
+- The encoders write meshoptimizer 1.3.0's bytes exactly, and CI decodes their output with
+  meshoptimizer's reference and production decoders and loads it in three.js r183 and r187
+  (`tools/meshopt-ref`). `KHR_meshopt_compression` needs three.js r183 or later. Sizes against
+  gltfpack 1.3.0 at the same bits, and the size of `KHR` against `EXT`, are in
+  docs/gltf-tools.md.
+
 ## 0.23.0
 
 - OpenFlight animated groups play as the group record says. The last frame duration was taken as

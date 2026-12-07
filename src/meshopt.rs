@@ -16,6 +16,11 @@
 
 use crate::{Error, Result};
 
+mod reorder;
+mod stream;
+pub use reorder::*;
+pub use stream::*;
+
 /// Elements per delta group.
 const GROUP: usize = 16;
 
@@ -1016,6 +1021,7 @@ pub fn encode_filter_quat(data: &[[f32; 4]], bits: u32) -> Vec<u8> {
 ///
 /// Non-exhaustive: meshoptimizer may add modes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum ExpMode {
     /// Each component its own exponent, so the most precision per value. A zero keeps the
@@ -1129,6 +1135,7 @@ pub fn encode_filter_color(data: &[[f32; 4]], stride: usize, bits: u32) -> Vec<u
 /// # Ok::<(), polysmelt::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum Filter {
     /// `NONE`: the data as it is.

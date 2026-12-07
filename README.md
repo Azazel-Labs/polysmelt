@@ -101,7 +101,8 @@ From the command line, `cargo run --example convert -- in.fbx out.glb` converts 
 | Gaussian splats | 3DGS PLY, SuperSplat compressed PLY, `.splat`, `.spz`, SOG |
 | Textures | PNG, JPEG, WebP, TGA, BMP, GIF, TIFF, PSD, DDS |
 
-Out: GLB (plain, or meshopt-compressed), binary FBX 7.4, and a flat triangle mesh.
+Out: GLB (plain, or meshopt-compressed, losslessly or quantized and reordered as gltfpack does),
+binary FBX 7.4, and a flat triangle mesh.
 [Every format, what it reads and its cargo feature →](docs/formats.md)
 
 ## What you get back

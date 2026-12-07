@@ -7,11 +7,14 @@
 //! - [`pack_glb_decompressed`]: both at once, without fetching meshopt fallback buffers.
 //! - [`compress`]: the reverse, lossless: meshopt-encodes a GLB's index and vertex views with
 //!   `EXT_meshopt_compression`. [`compress_with`] takes [`CompressOptions`], for
-//!   `KHR_meshopt_compression` with its stronger attribute codec and `COLOR` filter.
+//!   `KHR_meshopt_compression` with its stronger attribute codec and `COLOR` filter, and for
+//!   gltfpack's lossy steps: quantizing every stream to chosen bits
+//!   ([`CompressOptions::quantize`]) and reordering meshes ([`CompressOptions::reorder`]).
+//!   [`compress_report`] also says what each view became.
 //! - [`files_in`]: a `fetch` for the packers that reads files next to the `.gltf`, safely.
 //!
-//! Only buffer views change: accessors, their component types and every other extension stay
-//! as they were. `KHR_mesh_quantization` data stays quantized.
+//! Lossless, only buffer views change: accessors, their component types and every other
+//! extension stay as they were. `KHR_mesh_quantization` data stays quantized.
 
 use std::borrow::Cow;
 #[cfg(feature = "fs")]
@@ -19,8 +22,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
+use crate::meshopt::{Filter, Mode, Quantization, Semantic, StreamStats, TriangleOrder};
 use crate::num::usize_of;
 use crate::{Context as _, ErrorKind, Result, Within as _, meshopt};
+
+mod lossy;
 
 /// The meshopt compression extensions, by name.
 pub const MESHOPT_EXTENSIONS: [&str; 2] = ["EXT_meshopt_compression", "KHR_meshopt_compression"];
@@ -95,6 +101,7 @@ pub fn compress(input: &[u8]) -> Result<Vec<u8>> {
 ///
 /// Non-exhaustive: later meshopt extensions may be added.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub enum MeshoptExtension {
     /// `EXT_meshopt_compression`: attribute codec version 0 and no `COLOR` filter, so every
@@ -126,18 +133,27 @@ impl std::fmt::Display for MeshoptExtension {
 
 /// How [`compress_with`] compresses: start from [`CompressOptions::EXT`] or
 /// [`CompressOptions::KHR`] (or [`CompressOptions::default`], which is `EXT`) and change what
-/// you need. Non-exhaustive, so that options can be added; the fields stay readable.
+/// you need. Non-exhaustive, so that options can be added; the fields stay readable. With the
+/// `serde` feature it serializes, and fields left out deserialize as in `EXT`.
 ///
 /// ```
 /// use polysmelt::gltf::{CompressOptions, MeshoptExtension};
+/// use polysmelt::meshopt::{Quantization, TriangleOrder};
 ///
 /// let smallest = CompressOptions::KHR.level(3).color_filter(true);
 /// assert_eq!(smallest.extension, MeshoptExtension::Khr);
 /// assert_eq!(smallest.level, 3);
 /// let compatible = CompressOptions::default();
 /// assert_eq!(compatible, CompressOptions::EXT);
+///
+/// // gltfpack -cc -vpf -vtf at 12-bit positions.
+/// let lossy = CompressOptions::KHR
+///     .quantize(Quantization { position: 12, ..Quantization::DEFAULT })
+///     .reorder(TriangleOrder::Strip);
+/// assert!(lossy.quantization.is_some());
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(default))]
 #[non_exhaustive]
 pub struct CompressOptions {
     /// The extension written, and with it the attribute codec version.
@@ -152,6 +168,25 @@ pub struct CompressOptions {
     /// shorts, tightly packed. The filter's `YCoCg` form compresses better than RGBA but is
     /// lossy: each channel decodes within 1 of its original value (out of 255 or 65535).
     pub color_filter: bool,
+    /// Quantize float streams to these bits (see [`Quantization`]), as gltfpack does: `None`
+    /// (the default) keeps every value. Every accessor moves to a tightly packed stream of its
+    /// own, streams of one kind sharing a buffer view back to back, and identical streams
+    /// (animations often repeat their keyframe times) stored once; animation keys and other
+    /// data are encoded too. Positions and texture coordinates stay floats (the `EXPONENTIAL`
+    /// filter), so no node, skin or texture transform changes, and skinned and morphed meshes
+    /// are quantized like any other. An animation track whose keys all lie within 0.1 mm, 0.1
+    /// degree or 0.1% of its first (gltfpack's tolerances) keeps that one key, unless the
+    /// animation would end sooner without it; with either lossy step, so does a track whose
+    /// keys are all the same.
+    pub quantization: Option<Quantization>,
+    /// Reorder meshes as [`meshopt::reorder_mesh`] does, `None` (the default) keeping their
+    /// order. Vertices the same in every attribute and morph target, byte for byte, become one,
+    /// and unindexed triangle lists get indices, as gltfpack does; then each triangle list goes
+    /// in vertex cache order aiming for this order ([`TriangleOrder::Strip`] compresses smaller,
+    /// as gltfpack's `-cc`, with either extension), and vertices in the order indices first use
+    /// them. Only primitives whose indices and vertex data nothing else reads are reordered.
+    /// Every triangle drawn is kept.
+    pub reorder: Option<TriangleOrder>,
 }
 
 impl CompressOptions {
@@ -160,6 +195,8 @@ impl CompressOptions {
         extension: MeshoptExtension::Ext,
         level: 2,
         color_filter: false,
+        quantization: None,
+        reorder: None,
     };
     /// `KHR_meshopt_compression` at meshoptimizer's default level, 2, lossless (gltfpack's
     /// `-ce khr` codec settings). Level 3 and `color_filter` are gltfpack's `-cz` ones.
@@ -167,6 +204,8 @@ impl CompressOptions {
         extension: MeshoptExtension::Khr,
         level: 2,
         color_filter: false,
+        quantization: None,
+        reorder: None,
     };
 
     /// These options writing `extension`, and with it its attribute codec version.
@@ -191,6 +230,47 @@ impl CompressOptions {
         self.color_filter = on;
         self
     }
+
+    /// These options quantizing to `quantization`; see
+    /// [`CompressOptions::quantization`](#structfield.quantization).
+    #[must_use]
+    pub const fn quantize(mut self, quantization: Quantization) -> Self {
+        self.quantization = Some(quantization);
+        self
+    }
+
+    /// These options reordering meshes for `order`; see
+    /// [`CompressOptions::reorder`](#structfield.reorder).
+    #[must_use]
+    pub const fn reorder(mut self, order: TriangleOrder) -> Self {
+        self.reorder = Some(order);
+        self
+    }
+}
+
+/// What [`compress_report`] did: sizes, and how each encoded buffer view was made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct CompressReport {
+    /// The input's bytes.
+    pub bytes_before: usize,
+    /// The output's bytes.
+    pub bytes_after: usize,
+    /// Each buffer view encoded, in order.
+    pub views: Vec<ViewStats>,
+}
+
+/// One buffer view [`compress_report`] encoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct ViewStats {
+    /// The view's index in the output.
+    pub view: usize,
+    /// What it holds and how it was encoded. Without quantization the semantic is only known
+    /// for indices and filtered colors ([`Semantic::Other`] otherwise), and `bytes_before` is
+    /// the view's length.
+    pub stream: StreamStats,
 }
 
 impl Default for CompressOptions {
@@ -200,19 +280,67 @@ impl Default for CompressOptions {
     }
 }
 
-/// [`compress`] with a choice of extension, attribute codec level and the `COLOR` filter. With
-/// `KHR_meshopt_compression`, attribute views use the version 1 codec at `options.level`, and
-/// with `options.color_filter` qualifying color views are filtered, the one lossy step (see
-/// [`CompressOptions::color_filter`]).
+/// [`compress`] with a choice of extension, attribute codec level, the `COLOR` filter,
+/// quantization and reordering: any glTF or GLB re-encoded as gltfpack would, under
+/// `options`. With `KHR_meshopt_compression`, attribute views use the version 1 codec at
+/// `options.level`. Lossy steps: with `options.color_filter` qualifying color views are
+/// filtered (see [`CompressOptions::color_filter`]); with `options.quantization` float streams
+/// are quantized and with `options.reorder` meshes are reordered (see
+/// [`CompressOptions::quantization`] and [`CompressOptions::reorder`]). The output is the
+/// same bytes for the same input and options on any platform, while
+/// [`meshopt::ENCODER_VERSION`] stays the same.
+///
+/// ```no_run
+/// use polysmelt::gltf::{self, CompressOptions};
+/// use polysmelt::meshopt::{Quantization, TriangleOrder};
+///
+/// let glb = std::fs::read("character.glb")?;
+/// let bits = Quantization { position: 12, normal: 8, rotation: 10, translation: 14, scale: 14, ..Quantization::DEFAULT };
+/// let small = gltf::compress_with(&glb, CompressOptions::KHR.quantize(bits).reorder(TriangleOrder::Strip))?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 ///
 /// # Errors
 ///
-/// When `input` isn't glTF that parses, already-compressed data doesn't decode, or
-/// `options.color_filter` is set with `EXT_meshopt_compression`, which has no `COLOR` filter.
+/// When `input` isn't glTF that parses, already-compressed data doesn't decode,
+/// `options.color_filter` is set with `EXT_meshopt_compression`, which has no `COLOR` filter,
+/// or `options.quantization` fails [`Quantization::check`].
 pub fn compress_with(input: &[u8], options: CompressOptions) -> Result<Vec<u8>> {
+    compress_report(input, options).map(|(glb, _)| glb)
+}
+
+/// [`compress_with`], with a report of what each encoded buffer view holds, its bytes before
+/// and after, and its bits, filter and codec mode.
+///
+/// ```
+/// use polysmelt::gltf::{self, CompressOptions};
+/// use polysmelt::meshopt::{Filter, Quantization, Semantic};
+///
+/// let gltf = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":36,
+///   "uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA"}],
+///   "bufferViews":[{"buffer":0,"byteLength":36}],
+///   "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}],
+///   "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+/// let (glb, report) = gltf::compress_report(gltf, CompressOptions::KHR.quantize(Quantization::DEFAULT))?;
+/// let positions = report.views[0].stream;
+/// assert_eq!((positions.semantic, positions.filter, positions.bits), (Semantic::Position, Filter::Exponential, 14));
+/// assert_eq!(report.bytes_after, glb.len());
+/// # Ok::<(), polysmelt::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// As [`compress_with`].
+pub fn compress_report(input: &[u8], options: CompressOptions) -> Result<(Vec<u8>, CompressReport)> {
     let doc = Doc::parse(input)?;
     let packed = doc.glb_len.is_some();
-    compress_doc(doc, packed, options)
+    let (glb, views) = compress_doc(doc, packed, options)?;
+    let report = CompressReport {
+        bytes_before: input.len(),
+        bytes_after: glb.len(),
+        views,
+    };
+    Ok((glb, report))
 }
 
 /// [`compress_with`] on a GLB's JSON and binary chunk, as a document has them.
@@ -230,20 +358,41 @@ pub(crate) fn compress_parts(
         true,
         options,
     )
+    .map(|(glb, _)| glb)
 }
 
-/// [`compress_with`] on `doc`, `packed` when its buffers are all in its binary chunk.
-fn compress_doc(doc: Doc<'_>, packed: bool, options: CompressOptions) -> Result<Vec<u8>> {
+/// [`compress_report`] on `doc`, `packed` when its buffers are all in its binary chunk.
+fn compress_doc(doc: Doc<'_>, packed: bool, options: CompressOptions) -> Result<(Vec<u8>, Vec<ViewStats>)> {
     ensure!(
         !options.color_filter || options.extension == MeshoptExtension::Khr,
         Invalid,
         "the meshopt COLOR filter needs KHR_meshopt_compression"
     );
-    if packed && !doc.uses_meshopt() {
-        return doc.compress(options);
+    if let Some(q) = &options.quantization {
+        q.check()?;
+    }
+    let lossy = options.quantization.is_some() || options.reorder.is_some();
+    if packed && !doc.uses_meshopt() && !lossy {
+        return doc.compress(options, None);
     }
     let plain = doc.decompress(&mut no_fetch, false)?;
-    Doc::parse(&plain)?.compress(options)
+    let mut doc = Doc::parse(&plain)?;
+    if !lossy {
+        return doc.compress(options, None);
+    }
+    let steps = lossy::Lossy {
+        quantization: options.quantization.as_ref(),
+        reorder: options.reorder,
+        khr: options.extension == MeshoptExtension::Khr,
+        color_filter: options.color_filter,
+    };
+    let (bin, forced) = lossy::rebuild(&mut doc.json, doc.bin.unwrap_or_default(), &steps)?;
+    let doc = Doc {
+        json: doc.json,
+        bin: Some(&bin),
+        glb_len: None,
+    };
+    doc.compress(options, Some(forced))
 }
 
 /// A `fetch` for [`pack_glb`] and [`pack_glb_decompressed`] that reads URIs as paths relative
@@ -563,10 +712,31 @@ impl<'a> Doc<'a> {
         self.finish(&bin, placeholders)
     }
 
-    /// Meshopt-encodes the index and vertex views of a plain GLB.
-    fn compress(mut self, options: CompressOptions) -> Result<Vec<u8>> {
+    /// Meshopt-encodes the index and vertex views of a plain GLB, or with `forced`, the views
+    /// it names, as it says.
+    fn compress(
+        mut self,
+        options: CompressOptions,
+        forced: Option<Vec<Option<lossy::Forced>>>,
+    ) -> Result<(Vec<u8>, Vec<ViewStats>)> {
         let bin = self.bin.unwrap_or_default();
-        let plans = plan_compression(&self, options.color_filter)?;
+        let plans = match forced {
+            Some(forced) => forced
+                .into_iter()
+                .map(|f| match f {
+                    Some(f) => Plan::Encode {
+                        mode: f.mode,
+                        stride: f.stride,
+                        color: false,
+                        filter: f.filter,
+                        stats: Some(f.stats),
+                    },
+                    None => Plan::Keep,
+                })
+                .collect(),
+            None => plan_compression(&self, options.color_filter)?,
+        };
+        let mut stats = Vec::new();
         let name = options.extension.as_str();
         let version = u8::from(options.extension == MeshoptExtension::Khr);
         let level = options.level.min(3);
@@ -590,12 +760,18 @@ impl<'a> Doc<'a> {
                     v.insert("buffer".into(), json!(0));
                     v.insert("byteOffset".into(), json!(at));
                 }
-                Plan::Encode { mode, stride, color } => {
+                Plan::Encode {
+                    mode,
+                    stride,
+                    color,
+                    filter,
+                    stats: given,
+                } => {
                     let stride = *stride;
                     let count = len / stride;
                     let encoded = if *color {
                         meshopt::encode_vertex_buffer_level(&color_filtered(src, stride), stride, level, version)
-                    } else if *mode == "ATTRIBUTES" {
+                    } else if *mode == Mode::Attributes {
                         meshopt::encode_vertex_buffer_level(src, stride, level, version)
                     } else {
                         let idx: Vec<u32> = if stride == 2 {
@@ -607,7 +783,7 @@ impl<'a> Doc<'a> {
                                 .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
                                 .collect()
                         };
-                        if *mode == "TRIANGLES" {
+                        if *mode == Mode::Triangles {
                             meshopt::encode_index_buffer(&idx)
                         } else {
                             meshopt::encode_index_sequence(&idx)?
@@ -624,11 +800,29 @@ impl<'a> Doc<'a> {
                         "byteLength": encoded.len(),
                         "byteStride": stride,
                         "count": count,
-                        "mode": mode,
+                        "mode": mode.as_str(),
                     });
-                    if *color {
-                        ext["filter"] = json!("COLOR");
+                    if *filter != Filter::None {
+                        ext["filter"] = json!(filter.as_str());
                     }
+                    let mut s = given.unwrap_or(StreamStats {
+                        semantic: match mode {
+                            Mode::Triangles => Semantic::Triangles,
+                            Mode::Indices => Semantic::Indices,
+                            _ if *color => Semantic::Color,
+                            _ => Semantic::Other,
+                        },
+                        count,
+                        bytes_before: len,
+                        bytes_quantized: len,
+                        bytes_after: 0,
+                        bits: 0,
+                        filter: *filter,
+                        exp_mode: None,
+                        mode: *mode,
+                    });
+                    s.bytes_after = encoded.len();
+                    stats.push(ViewStats { view: i, stream: s });
                     v.entry("extensions")
                         .or_insert_with(|| json!({}))
                         .as_object_mut()
@@ -647,7 +841,7 @@ impl<'a> Doc<'a> {
             require_extension(&mut self.json, name);
         }
         self.json.insert("bufferViews".into(), Value::Array(new_views));
-        self.finish(&out, placeholders)
+        Ok((self.finish(&out, placeholders)?, stats))
     }
 
     /// The GLB: `bin` as buffer 0, then `extra` URI-less buffers.
@@ -667,11 +861,14 @@ impl<'a> Doc<'a> {
 /// What [`Doc::compress`] does with a buffer view.
 enum Plan {
     Keep,
-    /// Encode in `mode`, elements of `stride` bytes, with the `COLOR` filter first if `color`.
+    /// Encode in `mode`, elements of `stride` bytes, through the `COLOR` filter first if
+    /// `color`, with `filter` in the extension; `stats` say what the lossy steps made it.
     Encode {
-        mode: &'static str,
+        mode: Mode,
         stride: usize,
         color: bool,
+        filter: Filter,
+        stats: Option<StreamStats>,
     },
 }
 
@@ -789,18 +986,25 @@ fn plan_compression(doc: &Doc, colors: bool) -> Result<Vec<Plan>> {
                 Some(Use::Index(s, tri)) if stride.is_none() && len.is_multiple_of(s) => {
                     let tri = tri && len.is_multiple_of(3 * s);
                     Plan::Encode {
-                        mode: if tri { "TRIANGLES" } else { "INDICES" },
+                        mode: if tri { Mode::Triangles } else { Mode::Indices },
                         stride: s,
                         color: false,
+                        filter: Filter::None,
+                        stats: None,
                     }
                 }
                 Some(Use::Vertex(size, color)) => match stride.unwrap_or(size) {
-                    s if s > 0 && s <= 256 && s.is_multiple_of(4) && len.is_multiple_of(s) => Plan::Encode {
-                        mode: "ATTRIBUTES",
-                        stride: s,
+                    s if s > 0 && s <= 256 && s.is_multiple_of(4) && len.is_multiple_of(s) => {
                         // Tightly packed, so every byte of the view is a color channel.
-                        color: colors && color && s == size,
-                    },
+                        let color = colors && color && s == size;
+                        Plan::Encode {
+                            mode: Mode::Attributes,
+                            stride: s,
+                            color,
+                            filter: if color { Filter::Color } else { Filter::None },
+                            stats: None,
+                        }
+                    }
                     _ => Plan::Keep,
                 },
                 _ => Plan::Keep,

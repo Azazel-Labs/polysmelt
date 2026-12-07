@@ -702,7 +702,7 @@ dependencies = [
 
 [[package]]
 name = "polysmelt"
-version = "0.23.2"
+version = "0.24.0"
 dependencies = [
  "base64",
  "bytemuck",
@@ -722,6 +722,7 @@ dependencies = [
  "peak_alloc",
  "psd",
  "quick-xml",
+ "serde",
  "serde_json",
  "tempfile",
  "weezl",

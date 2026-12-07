@@ -1,6 +1,6 @@
 [package]
 name = "polysmelt"
-version = "0.23.2"
+version = "0.24.0"
 edition = "2024"
 # MIT-0, except the SketchUp reader (src/formats/skp), which is MIT: see its LICENSE-openskp.
 license = "MIT-0 AND MIT"
@@ -127,9 +127,13 @@ tiles = ["gltf", "draco-core?/point_cloud_decode"]
 msh = []
 # Medit (INRIA) meshes: `.mesh` as text and `.meshb` as binary.
 medit = []
+# Serialize and Deserialize on the meshopt options (quantization bits, filters, modes, codecs),
+# for settings files and cache keys.
+serde = ["dep:serde"]
 
 [dependencies]
 serde_json = "1"
+serde = { version = "1", features = ["derive"], optional = true }
 # Typed vertex data viewed as the bytes a GLB stores, without copying (unsafe is forbidden here).
 bytemuck = "1"
 # Shared, sliceable bytes: images in a mesh point at the buffer they were read into rather than copying it.

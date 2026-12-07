@@ -71,6 +71,7 @@ feature, so a trimmed build fails clearly rather than silently.
 | `msh` | Gmsh meshes (`.msh`), versions 1.0 to 4.1, ASCII and binary | none |
 | `medit` | Medit (INRIA) meshes: `.mesh` as text, `.meshb` as binary | none |
 | `fs` | Reading files: `open`, `Loader::open`, `assets::Folder`, `gltf::files_in` | none |
+| `serde` | `Serialize` and `Deserialize` on `gltf::CompressOptions`, `meshopt::Quantization` and the compression report, for settings files and cache keys (off by default) | `serde` |
 
 ## `minimal`
 
