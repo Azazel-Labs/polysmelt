@@ -247,10 +247,16 @@ pub(crate) fn load(input: super::Input<'_>, assets: &dyn Assets, keep: Keep) -> 
             } else {
                 String::new()
             };
+            // A connection written again is the same connection: Unreal Editor 5.8 wrote one 182 times, and
+            // following each copy read what hangs from it as many times over.
+            let children = objs.children.entry(parent).or_default();
+            if children.iter().any(|(c, p)| *c == child && *p == prop) {
+                continue;
+            }
+            children.push((child, prop));
             if kind == "OO" {
                 objs.parents.entry(child).or_default().push(parent);
             }
-            objs.children.entry(parent).or_default().push((child, prop));
         }
     }
 
