@@ -1300,6 +1300,33 @@ fn in_between_shapes_and_their_normals_become_targets() {
 }
 
 #[test]
+fn a_connection_written_again_counts_once() {
+    // Unreal Editor 5.8 wrote a face's blend shape onto its mesh 182 times, and each channel and shape twice:
+    // followed every time, the shapes were read 130,000 times over, past 40 GB.
+    let shape = "\tGeometry: 80, \"Geometry::S80\", \"Shape\" {\n\t\tIndexes: *1 {\n\t\t\ta: 2\n\t\t}\n\t\tVertices: *3 {\n\t\t\ta: 0,0,1\n\t\t}\n\t}\n";
+    let objects = [
+        quad(""),
+        model(20, "Quad", ""),
+        "\tDeformer: 70, \"Deformer::B\", \"BlendShape\" {\n\t}\n".to_owned(),
+        "\tDeformer: 71, \"SubDeformer::Bulge\", \"BlendShapeChannel\" {\n\t\tDeformPercent: 0\n\t}\n".to_owned(),
+        shape.to_owned(),
+    ]
+    .concat();
+    let once = [(10, 20), (20, 0), (70, 10), (71, 70), (80, 71)];
+    let mut again = vec![(10, 20), (20, 0)];
+    again.extend(std::iter::repeat_n((70, 10), 182));
+    again.extend([(71, 70), (71, 70), (80, 71), (80, 71)]);
+    let doc = read(&ascii(&objects, &links(&again, &[])));
+    let mesh = &doc.json()["meshes"][0];
+    assert_eq!(
+        mesh["primitives"][0]["targets"].as_array().map(Vec::len),
+        Some(1),
+        "{mesh}"
+    );
+    assert_eq!(doc.json(), read(&ascii(&objects, &links(&once, &[]))).json());
+}
+
+#[test]
 fn a_channel_weight_is_shared_among_its_shapes_and_not_clamped() {
     let mut out = [0.0; 2];
     for (w, want) in [
