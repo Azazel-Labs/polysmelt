@@ -2,6 +2,12 @@
 
 Breaking changes are allowed in minor releases until 1.0.
 
+## 0.24.2
+
+- An FBX connection written more than once counts once. Unreal Editor 5.8 wrote a face's blend
+  shape onto its mesh 182 times; following every copy read the shapes about 130,000 times over and
+  ran out of memory past 40 GB. The file now reads in under half a second.
+
 ## 0.24.1
 
 - Lossless `gltf::compress` and `compress_with` (without `quantize` or `reorder`) encode
