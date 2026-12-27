@@ -2,7 +2,7 @@
 
 Breaking changes are allowed in minor releases until 1.0.
 
-## Unreleased
+## 0.25.0
 
 - Textures are read by [pixelsmelt](https://github.com/Azazel-Labs/pixelsmelt), the image library
   polysmelt now shares with other projects, rather than by seven readers of its own. More of them
