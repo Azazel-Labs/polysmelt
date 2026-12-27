@@ -25,7 +25,7 @@ feature, so a trimmed build fails clearly rather than silently.
 | `dxf` | DXF meshes, lines and points | none |
 | `splat` | Gaussian splats in the 32-byte `.splat` layout | none |
 | `spz` | Gaussian splats in SPZ, versions 1 to 3 (gzip) | `flate2` |
-| `sog` | Gaussian splats in SOG, versions 1 to 3 (`.sog`, or `meta.json` and its WebP images) | `zip`, `image-webp` |
+| `sog` | Gaussian splats in SOG, versions 1 to 3 (`.sog`, or `meta.json` and its WebP images) | `zip`, `pixelsmelt` |
 | `mmd` | MikuMikuDance `.pmx` (2.0 and 2.1) and `.pmd` models, `.vmd` motions | none |
 | `directx` | DirectX `.x` (text, binary, MSZIP-compressed; 32- and 64-bit floats) | none |
 | `md2` | Quake II `.md2`, frames as morph targets | none |
@@ -46,13 +46,13 @@ feature, so a trimmed build fails clearly rather than silently.
 | `x3d` | X3D and VRML97 (`.x3d`, `.x3dv`, `.wrl`, gzipped `.x3dz`, `.wrz`) | `quick-xml`, `flate2` |
 | `skp` | SketchUp `.skp` (through glTF, so it turns on `gltf`) | `flate2` |
 | `draco` | Draco-compressed glTF (KHR_draco_mesh_compression) | `draco-core` |
-| `webp` | WebP textures (EXT_texture_webp, `.webp` files), re-encoded as PNG for the flat mesh | `image-webp`, `flate2` |
-| `tga` | TGA textures (color-mapped, true-color and gray, raw or run-length), re-encoded as PNG | `flate2` |
-| `bmp` | BMP textures (1 to 32 bits, RLE4 and RLE8, bit-field masks), re-encoded as PNG | `flate2` |
-| `gif` | GIF textures (the first frame), re-encoded as PNG | `flate2` |
-| `tiff` | TIFF textures (strips or tiles; uncompressed, LZW, Deflate or PackBits; 1 to 16 bits), re-encoded as PNG | `flate2` |
-| `psd` | Photoshop `.psd` and `.psb` textures (the merged image, raw or RLE), re-encoded as PNG | `flate2` |
-| `dds` | DDS textures (BC1 to BC5 and uncompressed), re-encoded as PNG | `flate2` |
+| `webp` | WebP textures (EXT_texture_webp, `.webp` files), re-encoded as PNG for the flat mesh | `pixelsmelt`, `flate2` |
+| `tga` | TGA textures (color-mapped, true-color and gray, raw or run-length), re-encoded as PNG | `pixelsmelt`, `flate2` |
+| `bmp` | BMP textures (1 to 32 bits, RLE4 and RLE8, bit-field masks), re-encoded as PNG | `pixelsmelt`, `flate2` |
+| `gif` | GIF textures (the first frame), re-encoded as PNG | `pixelsmelt`, `flate2` |
+| `tiff` | TIFF textures (strips or tiles; uncompressed, LZW, Deflate or PackBits; 1 to 32 bits), re-encoded as PNG | `pixelsmelt`, `flate2` |
+| `psd` | Photoshop `.psd` and `.psb` textures (the merged image, raw or RLE), re-encoded as PNG | `pixelsmelt`, `flate2` |
+| `dds` | DDS textures (BC1 to BC7 and uncompressed), re-encoded as PNG | `pixelsmelt`, `flate2` |
 | `las` | LAS lidar point clouds, 1.0 to 1.4 | none |
 | `laz` | LAZ, compressed LAS (turns on `las`) | `laz` |
 | `pcd` | PCD point clouds | none |

@@ -164,6 +164,7 @@ mod polygon;
 ))]
 mod png;
 #[cfg(any(
+    feature = "webp",
     feature = "tga",
     feature = "bmp",
     feature = "gif",
@@ -179,8 +180,6 @@ mod test_rng;
     allow(dead_code, reason = "each reader uses the parts it needs")
 )]
 mod vec3;
-#[cfg(feature = "webp")]
-mod webp;
 
 #[allow(unused_imports, reason = "which readers use them depends on the enabled features")]
 pub(crate) use error::{Context, Within, printable, shown};

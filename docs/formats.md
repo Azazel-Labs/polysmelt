@@ -110,7 +110,8 @@ color.
 ## Textures
 
 PNG and JPEG are embedded as they are. The others are re-encoded as PNG, each behind its own
-feature. To convert other formats, override `Assets::image`.
+feature, and read by [pixelsmelt](https://github.com/Azazel-Labs/pixelsmelt). To convert other formats, override
+`Assets::image`.
 
 | Format | Feature | What's read |
 | --- | --- | --- |
@@ -118,9 +119,9 @@ feature. To convert other formats, override `Assets::image`.
 | TGA | `tga` | Color-mapped, true-color and gray, raw or run-length. |
 | BMP | `bmp` | 1 to 32 bits, RLE4 and RLE8, bit-field masks. |
 | GIF | `gif` | The first frame. |
-| TIFF | `tiff` | Strips or tiles; uncompressed, LZW, Deflate or PackBits; 1 to 16 bits. |
+| TIFF | `tiff` | Strips or tiles; uncompressed, LZW, Deflate or PackBits; 1 to 32 bits. |
 | PSD | `psd` | `.psd` and `.psb`: the merged image, raw or RLE. |
-| DDS | `dds` | BC1 to BC5 and uncompressed. |
+| DDS | `dds` | BC1 to BC7 and uncompressed, with 8, 16 or 32 bits a channel. |
 | SGI | `flt` | OpenFlight's textures. |
 
 The XML formats read UTF-16 files too.

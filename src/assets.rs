@@ -32,26 +32,7 @@ pub trait Assets {
     /// and DDS are re-encoded as PNG, each with the feature of its name. Override to convert
     /// others.
     fn image(&self, bytes: &[u8], name: &Path) -> Option<Image> {
-        let image = Image::png_or_jpeg(bytes).or_else(|| Image::webp(bytes));
-        #[cfg(any(
-            feature = "tga",
-            feature = "bmp",
-            feature = "gif",
-            feature = "tiff",
-            feature = "psd",
-            feature = "dds"
-        ))]
-        let image = image.or_else(|| crate::raster::decode(bytes, name));
-        #[cfg(not(any(
-            feature = "tga",
-            feature = "bmp",
-            feature = "gif",
-            feature = "tiff",
-            feature = "psd",
-            feature = "dds"
-        )))]
-        let _ = name;
-        image
+        Image::png_or_jpeg(bytes).or_else(|| Image::reencoded(bytes, name))
     }
 
     /// [`Assets::image`] for bytes already held as [`Bytes`](crate::Bytes) (a file read, or

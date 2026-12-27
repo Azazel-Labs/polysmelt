@@ -447,33 +447,14 @@ impl Image {
         if Self::mime_of(&bytes).is_some() {
             return Self::from_png_or_jpeg(bytes);
         }
-        let image = Self::webp(&bytes);
-        #[cfg(any(
-            feature = "tga",
-            feature = "bmp",
-            feature = "gif",
-            feature = "tiff",
-            feature = "psd",
-            feature = "dds"
-        ))]
-        let image = image.or_else(|| crate::raster::decode(&bytes, name));
-        #[cfg(not(any(
-            feature = "tga",
-            feature = "bmp",
-            feature = "gif",
-            feature = "tiff",
-            feature = "psd",
-            feature = "dds"
-        )))]
-        let _ = name;
-        image
+        Self::reencoded(&bytes, name)
     }
 
     /// [`Image::decode_named`], except that a WebP image whose header reads is kept as it is,
     /// as `image/webp`: decoding and re-encoding it waits until it's written.
     pub(crate) fn kept_named(bytes: crate::Bytes, name: &std::path::Path) -> Option<Self> {
         #[cfg(feature = "webp")]
-        if is_webp(&bytes) && crate::webp::header_reads(&bytes) {
+        if is_webp(&bytes) && crate::raster::header_reads(&bytes) {
             return Some(Self {
                 bytes,
                 mime: "image/webp",
@@ -487,24 +468,38 @@ impl Image {
     #[must_use]
     pub fn into_png_or_jpeg(self) -> Option<Self> {
         if self.mime == "image/webp" {
-            Self::webp(&self.bytes)
+            Self::reencoded(&self.bytes, std::path::Path::new(""))
         } else {
             Some(self)
         }
     }
 
-    /// WebP `bytes` re-encoded as PNG, with the `webp` feature.
-    pub(crate) fn webp(bytes: &[u8]) -> Option<Self> {
-        if !is_webp(bytes) {
-            return None;
+    /// `bytes`, a file named `name` in one of the formats glTF can't embed, re-encoded as PNG, with the feature of its
+    /// name.
+    pub(crate) fn reencoded(bytes: &[u8], name: &std::path::Path) -> Option<Self> {
+        #[cfg(any(
+            feature = "webp",
+            feature = "tga",
+            feature = "bmp",
+            feature = "gif",
+            feature = "tiff",
+            feature = "psd",
+            feature = "dds"
+        ))]
+        return crate::raster::decode(bytes, name);
+        #[cfg(not(any(
+            feature = "webp",
+            feature = "tga",
+            feature = "bmp",
+            feature = "gif",
+            feature = "tiff",
+            feature = "psd",
+            feature = "dds"
+        )))]
+        {
+            let _ = (bytes, name);
+            None
         }
-        #[cfg(feature = "webp")]
-        return Some(Self {
-            bytes: crate::webp::to_png(bytes)?.into(),
-            mime: "image/png",
-        });
-        #[cfg(not(feature = "webp"))]
-        None
     }
 
     pub(crate) fn mime_of(bytes: &[u8]) -> Option<&'static str> {

@@ -28,7 +28,6 @@
 
 use std::borrow::Cow;
 use std::f64::consts::{FRAC_PI_2, SQRT_2};
-use std::io::Cursor;
 
 use serde_json::{Map, Value, json};
 
@@ -139,10 +138,11 @@ fn room<T>(n: usize) -> Result<Vec<T>> {
 fn image(read: &mut Read<'_>, name: &str, need: usize, most: &dyn Fn(usize) -> usize) -> Result<Pixels> {
     let bytes = read(name)?;
     let bad = || format!("SOG image {name} isn't a WebP image that decodes");
-    let mut decoder = image_webp::WebPDecoder::new(Cursor::new(bytes.as_slice()))
-        .ok()
-        .with_context(ErrorKind::Corrupt, bad)?;
-    let (w, h) = decoder.dimensions();
+    let loader = pixelsmelt::Loader::new()
+        .kind(pixelsmelt::Kind::WebP)
+        .keep(pixelsmelt::Keep::FIRST);
+    let info = loader.probe(&bytes, "").ok().with_context(ErrorKind::Corrupt, bad)?;
+    let (w, h) = (info.shape.width, info.shape.height);
     let (width, height) = (usize_of(u64::from(w)), usize_of(u64::from(h)));
     let pixels = width.saturating_mul(height);
     ensure!(
@@ -155,17 +155,11 @@ fn image(read: &mut Read<'_>, name: &str, need: usize, most: &dyn Fn(usize) -> u
         LimitExceeded,
         "SOG image {name} is {w} by {h}, far larger than what it should hold"
     );
-    let stride = if decoder.has_alpha() { 4 } else { 3 };
-    let len = decoder
-        .output_buffer_size()
-        .filter(|len| *len >= pixels * stride)
-        .with_context(ErrorKind::Corrupt, bad)?;
-    let mut data = room(len)?;
-    data.resize(len, 0u8);
-    decoder
-        .read_image(&mut data)
-        .ok()
-        .with_context(ErrorKind::Corrupt, bad)?;
+    let image = loader.read(&bytes, "").ok().with_context(ErrorKind::Corrupt, bad)?;
+    // The splats are in the pixels' exact values, so some of them won't do.
+    ensure!(image.is_whole(), Corrupt, "{}", bad());
+    let stride = image.format().unit_bytes();
+    let (_, data) = image.into_parts();
     Ok(Pixels {
         width,
         height,

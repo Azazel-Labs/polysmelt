@@ -1,5 +1,5 @@
 //! The decoders against independent ones. Files built here, one for each variant a decoder claims, are decoded by
-//! this module and by another crate, and the pixels must agree: the `image` crate for TGA, BMP, GIF and TIFF, `psd`
+//! polysmelt and by another crate, and the pixels must agree: the `image` crate for TGA, BMP, GIF and TIFF, `psd`
 //! for Photoshop documents, and `image_dds` for DDS.
 //!
 //! Where a format leaves a choice open and the two decoders make it differently, the case carries a tolerance, or
@@ -13,7 +13,7 @@
     reason = "the builders write small numbers into the widths their fields have"
 )]
 
-use super::tests::decoded;
+use super::decoded;
 use crate::test_rng::Pcg32;
 
 /// Width, height and RGBA pixels.
@@ -487,7 +487,8 @@ mod bmp {
             data: &rows(&noise(8, n * 4), w * 4, false),
             ..Bmp::default()
         };
-        cases.push(case("32-bit 10-10-10 masks", bmp(&f)));
+        // The reference drops the two bits past 8 rather than rounding.
+        cases.push(within("32-bit 10-10-10 masks", 1, bmp(&f)));
         // Palettes at each depth: full, and shorter than the depth allows.
         for (bpp, colors) in [(8u16, 256usize), (8, 7), (4, 16), (4, 5), (2, 4), (1, 2)] {
             let (w, h) = (9usize, 4usize);
@@ -1008,18 +1009,10 @@ mod psd {
         b
     }
 
-    /// Alpha made fully clear or opaque. Between the two this decoder takes the white Photoshop blended the
-    /// colors over back off, and the reference doesn't.
-    fn hard_alpha(planes: &mut [u8], n: usize, sample: usize) {
-        for a in &mut planes[3 * n * sample..] {
-            *a = if *a < 128 { 0 } else { 255 };
-        }
-    }
-
     /// RGB and gray merged images, raw and run-length coded, with and without alpha.
     ///
     /// Not compared: 16-bit samples and bitmap, indexed, duotone and CMYK documents, which the `psd` crate
-    /// doesn't read, and alpha between clear and opaque.
+    /// doesn't read, and documents whose alpha is how clear they are, which it leaves on their white.
     #[test]
     fn psd_agrees_with_the_psd_crate() {
         let reference = |bytes: &[u8]| {
@@ -1035,8 +1028,7 @@ mod psd {
                 &format!("RGB, {how}"),
                 psd(size, 3, 8, 3, rle, &runs(1, n * 3, 1)),
             ));
-            let mut planes = runs(2, n * 4, 1);
-            hard_alpha(&mut planes, n, 1);
+            let planes = runs(2, n * 4, 1);
             cases.push(case(&format!("RGB and alpha, {how}"), psd(size, 4, 8, 3, rle, &planes)));
             cases.push(case(&format!("gray, {how}"), psd(size, 1, 8, 1, rle, &runs(3, n, 1))));
         }

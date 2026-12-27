@@ -2,6 +2,19 @@
 
 Breaking changes are allowed in minor releases until 1.0.
 
+## Unreleased
+
+- Textures are read by [pixelsmelt](https://github.com/Azazel-Labs/pixelsmelt), the image library
+  polysmelt now shares with other projects, rather than by seven readers of its own. More of them
+  open: DDS in BC6H and BC7, and float DDS, TIFF and PSD.
+- DDS in `DXT2` and `DXT4` has its colors divided by alpha, which they're stored multiplied by.
+- A PSD's fourth channel takes the white off its colors only when the file says it's how clear the
+  picture is. Any other channel kept there is alpha, and the colors stay as they are.
+- Halves round up where they were cut before: a few texels differ by 1 in textures decoded from
+  BC1 to BC3, 10-bit BMP and TIFF with premultiplied alpha.
+- A GIF whose screen is far larger than its data could fill isn't read. It gave its first frame
+  alone before.
+
 ## 0.24.2
 
 - An FBX connection written more than once counts once. Unreal Editor 5.8 wrote a face's blend
