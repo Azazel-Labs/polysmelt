@@ -1,8 +1,6 @@
 //! WebP, built here and read back.
 
-fn to_png(bytes: &[u8]) -> Option<crate::Bytes> {
-    Some(crate::raster::decode(bytes, std::path::Path::new(""))?.bytes)
-}
+use super::{decoded, survives_damage};
 
 /// Pixels a filter must predict: a gradient, noise and flat runs.
 fn pixels(w: u32, h: u32, channels: usize) -> Vec<u8> {
@@ -29,22 +27,18 @@ fn lossless_webp_comes_back_as_the_same_pixels() {
         let p = pixels(w, h, channels);
         let mut webp = Vec::new();
         image_webp::WebPEncoder::new(&mut webp).encode(&p, w, h, color).unwrap();
-        let png = to_png(&webp).unwrap();
-        let back = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap();
-        assert_eq!((back.width(), back.height()), (w, h));
-        let got = if channels == 4 {
-            back.to_rgba8().into_raw()
-        } else {
-            back.to_rgb8().into_raw()
-        };
+        let (got_w, got_h, got) = decoded(&webp, "a.webp").unwrap();
+        assert_eq!((got_w, got_h), (w, h));
+        let got: Vec<u8> = got.chunks_exact(4).flat_map(|p| &p[..channels]).copied().collect();
         assert_eq!(got, p, "{channels} channels");
+        survives_damage(&webp, "a.webp");
     }
 }
 
 #[test]
 fn not_webp_is_none() {
-    assert!(to_png(b"\x89PNG\r\n\x1a\n").is_none());
-    assert!(to_png(b"RIFF\0\0\0\0WEBP").is_none());
+    assert!(decoded(b"\x89PNG\r\n\x1a\n", "").is_none());
+    assert!(decoded(b"RIFF\0\0\0\0WEBP", "").is_none());
     assert!(crate::png::encode(0, 1, 3, &[]).is_none());
     assert!(crate::png::encode(2, 2, 3, &[0; 3]).is_none());
 }

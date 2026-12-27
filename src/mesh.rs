@@ -514,6 +514,7 @@ impl Image {
 }
 
 /// Whether `bytes` start as a WebP file does.
+#[cfg(feature = "webp")]
 fn is_webp(bytes: &[u8]) -> bool {
     bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP"
 }
