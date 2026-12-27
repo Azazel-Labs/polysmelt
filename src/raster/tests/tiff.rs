@@ -94,6 +94,15 @@ fn rgb_strips_every_compression() {
 }
 
 #[test]
+fn a_photo_on_its_side_stays_there() {
+    let px: Vec<u8> = (0..18).collect();
+    let mut tags = rgb_tags(3, 2, 1);
+    tags.push((274, 3, vec![6]));
+    let (w, h, got) = decoded(&tiff(false, &tags, &[px]), "a.tiff").unwrap();
+    assert_eq!((w, h, &got[..8]), (3, 2, &[0, 1, 2, 255, 3, 4, 5, 255][..]));
+}
+
+#[test]
 fn gray_palette_and_bits() {
     // 1-bit, white is zero.
     let tags = vec![(256, 3, vec![10]), (257, 3, vec![1]), (262, 3, vec![0])];

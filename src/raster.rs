@@ -32,9 +32,10 @@ pub(crate) fn header_reads(bytes: &[u8]) -> bool {
     probe(bytes, "").is_some()
 }
 
-/// Reads one picture out of a file that may have several.
+/// Reads one picture out of a file that may have several. A photo on its side stays there: a model's texture coordinates
+/// are of the pixels as they're stored.
 fn loader() -> Loader {
-    Loader::new().keep(Keep::FIRST)
+    Loader::new().keep(Keep::FIRST).upright(false)
 }
 
 /// What an image is, when it's one that's decoded here.
