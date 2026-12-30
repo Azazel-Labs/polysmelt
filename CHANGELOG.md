@@ -2,6 +2,11 @@
 
 Breaking changes are allowed in minor releases until 1.0.
 
+## Unreleased
+
+- USD is read with openusd 0.9, which no longer brings in zip 8 and its security advisories.
+- The oldest zip and serde_json allowed are the first without known advisories: 9.0.5 and 1.0.157.
+
 ## 0.25.0
 
 - Textures are read by [pixelsmelt](https://github.com/Azazel-Labs/pixelsmelt), the image library

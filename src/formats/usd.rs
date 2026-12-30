@@ -43,13 +43,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Context as _, ErrorKind, Result};
-use openusd::usd::SchemaBase as _;
-use openusd::{ar, gf, sdf, tf, usd};
+use openusd::usd::{Object as _, SchemaBase as _};
+use openusd::{ar, gf, sdf, tf, usd, vt};
 use openusd_schemas::geom::{
     self, CapsuleSchema, ConeSchema, CubeSchema, CylinderSchema, GprimSchema, ImageableExt, MeshSchema, PlaneSchema,
     PointBasedSchema, PointInstancerSchema, PrimvarsAPI, SphereSchema, SubsetSchema, XformQuery,
 };
-use openusd_schemas::shade::{self, MaterialBindingAPI};
+use openusd_schemas::shade::{self, BindingCache, MaterialBindingAPI};
 use serde_json::{Map, Value, json};
 
 use super::Input;
@@ -178,8 +178,8 @@ fn load_capped(input: Input<'_>, assets: &dyn Assets, keep: Keep, max_nodes: usi
     };
     let z_up = matches!(stage.stage_metadata("upAxis"), Ok(Some(v)) if v.as_str() == Some("Z"));
     let meters = match stage.stage_metadata("metersPerUnit") {
-        Ok(Some(sdf::Value::Double(m))) if m > 0.0 => m,
-        Ok(Some(sdf::Value::Float(m))) if m > 0.0 => f64::from(m),
+        Ok(Some(vt::Value::Double(m))) if m > 0.0 => m,
+        Ok(Some(vt::Value::Float(m))) if m > 0.0 => f64::from(m),
         _ => 0.01,
     };
     // A value that isn't animated reads the same at any time; an animated one shows the first frame.
@@ -308,7 +308,7 @@ fn load_capped(input: Input<'_>, assets: &dyn Assets, keep: Keep, max_nodes: usi
 /// Whether the stage's root or session layer authors the metadata `field`.
 fn authored(stage: &usd::Stage, field: &str) -> bool {
     let has = |layer: &sdf::Layer| layer.pseudo_root().is_some_and(|r| r.has_field(field));
-    has(&stage.root_layer()) || stage.session_layer().is_some_and(|l| has(&l))
+    has(&stage.root_layer().borrow()) || stage.session_layer().is_some_and(|l| has(&l.borrow()))
 }
 
 /// The stage metadata `field` as JSON, when it's authored.
@@ -406,7 +406,7 @@ fn leaf(path: &str) -> &str {
 }
 
 /// A USD matrix (row vectors) as an [`M4`] (column vectors): its transpose.
-fn m4(m: &gf::Matrix4d) -> M4 {
+fn m4(m: &gf::Mat4d) -> M4 {
     from_column_major(&m.0)
 }
 
@@ -435,7 +435,7 @@ struct Skel {
     /// Each joint's node.
     nodes: Vec<usize>,
     /// Each joint's bind transform in the skeleton's space (row vectors), identity where the file has none.
-    binds: Vec<gf::Matrix4d>,
+    binds: Vec<gf::Mat4d>,
     /// Each joint's local transform with no animation: its rest transform, or what its bind transform makes it.
     rest: Vec<M4>,
     /// The `SkelAnimation` driving it.
@@ -593,7 +593,7 @@ impl Reader<'_> {
             let query = XformQuery::for_prim(prim).ok();
             let local = query
                 .as_ref()
-                .and_then(|q| q.local_transformation(self.time).ok())
+                .and_then(|q| q.local_transform(self.time).ok())
                 .map_or(IDENTITY, |m| m4(&m));
             let mut node = json!({ "name": leaf(path.as_str()) });
             set_transform(&mut node, &local);
@@ -704,10 +704,10 @@ impl Reader<'_> {
         let joints = tokens(self.value(&prim.attribute("joints")));
         let binds = matrices(self.value(&prim.attribute("bindTransforms")));
         let rests = matrices(self.value(&prim.attribute("restTransforms")));
-        let binds: Vec<gf::Matrix4d> = if binds.len() == joints.len() {
+        let binds: Vec<gf::Mat4d> = if binds.len() == joints.len() {
             binds
         } else {
-            vec![gf::Matrix4d::IDENTITY; joints.len()]
+            vec![gf::Mat4d::IDENTITY; joints.len()]
         };
         let index: HashMap<&str, usize> = joints.iter().enumerate().map(|(i, j)| (j.as_str(), i)).collect();
         let parents: Vec<Option<usize>> = joints
@@ -772,7 +772,7 @@ impl Reader<'_> {
     /// A skeletal animation's values at `time`.
     fn skel_sample(&self, animation: &sdf::Path, time: usd::TimeCode) -> Option<SkelSample> {
         let a = self.stage.prim(animation.clone()).ok()?;
-        let at = |name: &str| a.attribute(name).get_at::<sdf::Value>(time).ok().flatten();
+        let at = |name: &str| a.attribute(name).get_at::<vt::Value>(time).ok().flatten();
         Some(SkelSample {
             joints: tokens(at("joints")),
             translations: at("translations").and_then(vec3s).unwrap_or_default(),
@@ -833,16 +833,16 @@ impl Reader<'_> {
     }
 
     /// A light's input: by its `inputs:` name, or the name it had before that prefix.
-    fn light_input(&self, prim: &usd::Prim, name: &str) -> Option<sdf::Value> {
+    fn light_input(&self, prim: &usd::Prim, name: &str) -> Option<vt::Value> {
         self.value(&prim.attribute(format!("inputs:{name}").as_str()))
             .or_else(|| self.value(&prim.attribute(name)))
     }
 
     fn light_number(&self, prim: &usd::Prim, name: &str, fallback: f64) -> f64 {
         match self.light_input(prim, name) {
-            Some(sdf::Value::Float(v)) => f64::from(v),
-            Some(sdf::Value::Double(v)) => v,
-            Some(sdf::Value::Half(v)) => f64::from(v.to_f32()),
+            Some(vt::Value::Float(v)) => f64::from(v),
+            Some(vt::Value::Double(v)) => v,
+            Some(vt::Value::Half(v)) => f64::from(v.to_f32()),
             _ => fallback,
         }
     }
@@ -863,7 +863,7 @@ impl Reader<'_> {
     fn dome_light(&self, prim: &usd::Prim) -> Value {
         let (color, intensity) = self.light_color(prim);
         let mut out = json!({ "color": color, "intensity": intensity });
-        if let Some(sdf::Value::AssetPath(a)) = self.light_input(prim, "texture:file") {
+        if let Some(vt::Value::AssetPath(a)) = self.light_input(prim, "texture:file") {
             out["texture"] = json!(a.authored_path);
         }
         if let Some(format) = self.token(&prim.attribute("inputs:texture:format")) {
@@ -874,7 +874,7 @@ impl Reader<'_> {
 
     /// Whether a surface is drawn from both sides: its `doubleSided`, off unless authored.
     fn double_sided(&self, prim: &usd::Prim) -> bool {
-        matches!(self.value(&prim.attribute("doubleSided")), Some(sdf::Value::Bool(true)))
+        matches!(self.value(&prim.attribute("doubleSided")), Some(vt::Value::Bool(true)))
     }
 
     /// A prim's `userProperties:` attributes (by their names after the prefix) and its `customData`.
@@ -891,7 +891,8 @@ impl Reader<'_> {
             }
         }
         if let Ok(Some(data)) = prim.custom_data()
-            && let Some(v) = json_of(&data).filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
+            && let Some(v) =
+                json_of(&vt::Value::Dictionary(data)).filter(|v| v.as_object().is_some_and(|o| !o.is_empty()))
         {
             out.insert("customData".into(), v);
         }
@@ -1092,7 +1093,7 @@ impl Reader<'_> {
         &self,
         api: &PrimvarsAPI,
         name: &str,
-        decode: fn(sdf::Value) -> Option<Vec<T>>,
+        decode: fn(vt::Value) -> Option<Vec<T>>,
     ) -> Option<Primvar<T>> {
         let pv = api.primvar(name).ok()?;
         let mut p = self.read_primvar(&pv, decode)?;
@@ -1152,8 +1153,8 @@ impl Reader<'_> {
             let own = tokens(self.value(&p.prim.attribute("skel:joints")));
             let names = if own.is_empty() { &skel.joints } else { &own };
             let geom_bind = match self.value(&p.prim.attribute("primvars:skel:geomBindTransform")) {
-                Some(sdf::Value::Matrix4d(m)) => m,
-                _ => gf::Matrix4d::IDENTITY,
+                Some(vt::Value::Matrix4d(m)) => m,
+                _ => gf::Mat4d::IDENTITY,
             };
             let mut joints = Vec::with_capacity(names.len());
             let mut ibms = Vec::with_capacity(names.len() * 16);
@@ -1163,14 +1164,14 @@ impl Reader<'_> {
                 joints.push(skel.nodes[j]);
                 // Mesh space to skeleton space at bind time, then to the joint's: row vectors, whose layout is
                 // glTF's column-major one for column vectors.
-                let ibm = geom_bind * skel.binds[j].inverse().unwrap_or(gf::Matrix4d::IDENTITY);
+                let ibm = geom_bind * skel.binds[j].inverse().unwrap_or(gf::Mat4d::IDENTITY);
                 ibms.extend(crate::skin::inverse_bind(ibm.0));
             }
             // A point no joint moves stays with the surface's own prim: its node is a joint too, after the
             // skeleton's, and the point keeps its place in the prim's own space.
             if self.unbound_meshes.contains(&p.mesh) {
                 joints.push(p.node);
-                ibms.extend(crate::skin::inverse_bind(gf::Matrix4d::IDENTITY.0));
+                ibms.extend(crate::skin::inverse_bind(gf::Mat4d::IDENTITY.0));
             }
             let acc = self.b.floats(ibms, "MAT4", false);
             let name = self.nodes[p.node]["name"].clone();
@@ -1205,8 +1206,8 @@ impl Reader<'_> {
         let anim = self.blend_animation(prim)?;
         let mesh = usize::try_from(self.nodes[node]["mesh"].as_u64()?).ok()?;
         let names = self.meshes[mesh].pointer("/extras/targetNames")?.as_array()?;
-        let animated = tokens(anim.attribute("blendShapes").get_at::<sdf::Value>(time).ok().flatten());
-        let w = floats(anim.attribute("blendShapeWeights").get_at::<sdf::Value>(time).ok()??)?;
+        let animated = tokens(anim.attribute("blendShapes").get_at::<vt::Value>(time).ok().flatten());
+        let w = floats(anim.attribute("blendShapeWeights").get_at::<vt::Value>(time).ok()??)?;
         Some(
             names
                 .iter()
@@ -1313,10 +1314,7 @@ impl Reader<'_> {
         if times.len() < 2 {
             return;
         }
-        let at = |t: f64| {
-            q.local_transformation(usd::TimeCode::new(t))
-                .map_or(IDENTITY, |m| m4(&m))
-        };
+        let at = |t: f64| q.local_transform(usd::TimeCode::new(t)).map_or(IDENTITY, |m| m4(&m));
         // Cut long turns into short steps; probing within each span catches a full turn.
         let mut fine = Vec::with_capacity(times.len());
         for w in times.windows(2) {
@@ -1348,7 +1346,7 @@ impl Reader<'_> {
                 *r = r.map(|c| -c);
             }
         }
-        let rest = decompose(&q.local_transformation(self.time).map_or(IDENTITY, |m| m4(&m)));
+        let rest = decompose(&q.local_transform(self.time).map_or(IDENTITY, |m| m4(&m)));
         let paths: [(&'static str, Vec<f64>, Vec<f64>); 3] = [
             ("translation", trs.iter().flat_map(|x| x.t).collect(), rest.t.to_vec()),
             ("rotation", trs.iter().flat_map(|x| x.r).collect(), rest.r.to_vec()),
@@ -1946,14 +1944,14 @@ impl Reader<'_> {
         &self,
         api: &PrimvarsAPI,
         name: &str,
-        decode: impl Fn(sdf::Value) -> Option<Vec<T>>,
+        decode: impl Fn(vt::Value) -> Option<Vec<T>>,
     ) -> Option<Primvar<T>> {
         self.read_primvar(&api.primvar(name).ok()?, decode)
     }
 
     /// A primvar's values, indices and interpolation.
-    fn read_primvar<T>(&self, pv: &geom::Primvar, decode: impl Fn(sdf::Value) -> Option<Vec<T>>) -> Option<Primvar<T>> {
-        let values = decode(pv.attribute().get_at::<sdf::Value>(self.time).ok()??)?;
+    fn read_primvar<T>(&self, pv: &geom::Primvar, decode: impl Fn(vt::Value) -> Option<Vec<T>>) -> Option<Primvar<T>> {
+        let values = decode(pv.attribute().get_at::<vt::Value>(self.time).ok()??)?;
         let indices = pv.indices(self.time).ok().flatten().filter(|i| !i.is_empty());
         let spread = pv
             .interpolation()
@@ -1966,17 +1964,17 @@ impl Reader<'_> {
         })
     }
 
-    fn value(&self, attr: &usd::Attribute) -> Option<sdf::Value> {
-        attr.get_at::<sdf::Value>(self.time).ok().flatten()
+    fn value(&self, attr: &usd::Attribute) -> Option<vt::Value> {
+        attr.get_at::<vt::Value>(self.time).ok().flatten()
     }
 
     /// A number attribute, double or float, or its fallback.
     fn number(&self, attr: &usd::Attribute, fallback: f64) -> f32 {
         f32_of(match self.value(attr) {
-            Some(sdf::Value::Double(v)) => v,
-            Some(sdf::Value::Float(v)) => f64::from(v),
-            Some(sdf::Value::Half(v)) => f64::from(v.to_f32()),
-            Some(sdf::Value::Int(v)) => f64::from(v),
+            Some(vt::Value::Double(v)) => v,
+            Some(vt::Value::Float(v)) => f64::from(v),
+            Some(vt::Value::Half(v)) => f64::from(v.to_f32()),
+            Some(vt::Value::Int(v)) => f64::from(v),
             _ => fallback,
         })
     }
@@ -2082,11 +2080,11 @@ impl Reader<'_> {
         let normals = self.primvar(&api, "normals", vec3s).or_else(|| {
             let attr = mesh.normals_attr();
             let values = vec3s(self.value(&attr)?)?;
-            let spread = attr.get_metadata::<sdf::Value>("interpolation").ok().flatten();
+            let spread = attr.metadata::<vt::Value>("interpolation").ok().flatten();
             Some(Primvar {
                 values,
                 indices: None,
-                spread: Spread::of(spread.as_ref().and_then(sdf::Value::as_str)),
+                spread: Spread::of(spread.as_ref().and_then(vt::Value::as_str)),
             })
         });
         // No normals: a subdivision surface is smooth, a polygon mesh faceted.
@@ -2428,12 +2426,12 @@ impl Reader<'_> {
         if index.is_empty() || index.len() != weight.len() {
             return None;
         }
-        let size = match ji.get_metadata::<sdf::Value>("elementSize") {
-            Ok(Some(sdf::Value::Int(n))) if n > 0 => usize::try_from(n).unwrap_or(1),
+        let size = match ji.metadata::<vt::Value>("elementSize") {
+            Ok(Some(vt::Value::Int(n))) if n > 0 => usize::try_from(n).unwrap_or(1),
             _ => 1,
         };
         let constant = matches!(
-            ji.get_metadata::<sdf::Value>("interpolation"),
+            ji.metadata::<vt::Value>("interpolation"),
             Ok(Some(v)) if v.as_str() == Some("constant")
         );
         let mut out = Vec::with_capacity(points);
@@ -2538,7 +2536,7 @@ impl Reader<'_> {
         let specular_workflow = shader
             .as_ref()
             .and_then(|s| match self.value(&s.attribute("inputs:useSpecularWorkflow")) {
-                Some(sdf::Value::Int(v)) => Some(v != 0),
+                Some(vt::Value::Int(v)) => Some(v != 0),
                 _ => None,
             })
             .unwrap_or(false);
@@ -2577,7 +2575,11 @@ impl Reader<'_> {
         let mut sets = vec![first.unwrap_or_default()];
 
         // UsdPreviewSurface colors are linear, as glTF's are. Unauthored inputs take the shader's fallbacks.
-        let base_color_tex = self.tex(ps.diffuse_color.texture(), diffuse.as_ref(), &mut sets);
+        let base_color_tex = self.tex(
+            ps.diffuse_color.texture().map(sdf::AssetPath::as_str),
+            diffuse.as_ref(),
+            &mut sets,
+        );
         let mut color = match ps.diffuse_color.value() {
             _ if color_read.is_some() => [1.0; 4],
             Some(c) => [c.x, c.y, c.z, 1.0],
@@ -2635,7 +2637,11 @@ impl Reader<'_> {
                 }
             }
         }
-        let emissive_tex = self.tex(ps.emissive_color.texture(), emissive.as_ref(), &mut sets);
+        let emissive_tex = self.tex(
+            ps.emissive_color.texture().map(sdf::AssetPath::as_str),
+            emissive.as_ref(),
+            &mut sets,
+        );
         let emissive_color = match ps.emissive_color.value() {
             Some(c) => [c.x, c.y, c.z],
             None if emissive_tex.is_some() => emissive
@@ -2660,21 +2666,31 @@ impl Reader<'_> {
             Some(t)
         });
         // A normal map's usual scale 2 and bias -1 is glTF's own reading; twice that a normal scale of 2.
-        let normal_tex = self.tex(ps.normal.texture(), normal.as_ref(), &mut sets).map(|mut t| {
-            if let Some(n) = &normal {
-                let [sx, sy] = [n.scale[0], n.scale[1]];
-                let matched = (sx - sy).abs() < 1e-4
-                    && sx > 0.0
-                    && (n.bias[0] + sx / 2.0).abs() < 1e-4
-                    && (n.bias[1] + sy / 2.0).abs() < 1e-4;
-                if matched {
-                    t.scale = sx / 2.0;
+        let normal_tex = self
+            .tex(
+                ps.normal.texture().map(sdf::AssetPath::as_str),
+                normal.as_ref(),
+                &mut sets,
+            )
+            .map(|mut t| {
+                if let Some(n) = &normal {
+                    let [sx, sy] = [n.scale[0], n.scale[1]];
+                    let matched = (sx - sy).abs() < 1e-4
+                        && sx > 0.0
+                        && (n.bias[0] + sx / 2.0).abs() < 1e-4
+                        && (n.bias[1] + sy / 2.0).abs() < 1e-4;
+                    if matched {
+                        t.scale = sx / 2.0;
+                    }
                 }
-            }
-            t
-        });
+                t
+            });
         let specular_tex = if specular_workflow {
-            self.tex(ps.specular_color.texture(), specular_src.as_ref(), &mut sets)
+            self.tex(
+                ps.specular_color.texture().map(sdf::AssetPath::as_str),
+                specular_src.as_ref(),
+                &mut sets,
+            )
         } else {
             None
         };
@@ -2757,7 +2773,7 @@ impl Reader<'_> {
     fn texture_source(&self, shader: &usd::Prim, input: &str) -> Option<Source> {
         let (tex, channel) = self.connected(shader, &format!("inputs:{input}"))?;
         let file = match self.value(&tex.attribute("inputs:file")) {
-            Some(sdf::Value::AssetPath(a)) => Some(a.authored_path),
+            Some(vt::Value::AssetPath(a)) => Some(a.authored_path),
             _ => None,
         };
         let wrap = |k: &str| match self.token(&tex.attribute(k)).as_deref() {
@@ -2766,9 +2782,9 @@ impl Reader<'_> {
             _ => material::REPEAT,
         };
         let four = |name: &str, fallback: [f32; 4]| match self.value(&tex.attribute(name)) {
-            Some(sdf::Value::Vec4f(v)) => [v.x, v.y, v.z, v.w],
+            Some(vt::Value::Vec4f(v)) => [v.x, v.y, v.z, v.w],
             #[allow(clippy::cast_possible_truncation, reason = "colors")]
-            Some(sdf::Value::Vec4d(v)) => [v.x as f32, v.y as f32, v.z as f32, v.w as f32],
+            Some(vt::Value::Vec4d(v)) => [v.x as f32, v.y as f32, v.z as f32, v.w as f32],
             _ => fallback,
         };
         let (scale, bias) = (four("inputs:scale", [1.0; 4]), four("inputs:bias", [0.0; 4]));
@@ -2828,8 +2844,8 @@ impl Reader<'_> {
                 continue;
             }
             let name = match self.value(&attr)? {
-                sdf::Value::Token(t) => t.as_str().to_owned(),
-                sdf::Value::String(s) => s,
+                vt::Value::Token(t) => t.as_str().to_owned(),
+                vt::Value::String(s) => s,
                 _ => return None,
             };
             let name = name.strip_prefix("primvars:").unwrap_or(&name);
@@ -2855,9 +2871,9 @@ impl Reader<'_> {
 
     fn vec2(&self, attr: &usd::Attribute) -> Option<[f32; 2]> {
         match self.value(attr)? {
-            sdf::Value::Vec2f(v) => Some([v.x, v.y]),
+            vt::Value::Vec2f(v) => Some([v.x, v.y]),
             #[allow(clippy::cast_possible_truncation, reason = "texture coordinates")]
-            sdf::Value::Vec2d(v) => Some([v.x as f32, v.y as f32]),
+            vt::Value::Vec2d(v) => Some([v.x as f32, v.y as f32]),
             _ => None,
         }
     }
@@ -2914,8 +2930,8 @@ impl Source {
 
 /// A value as JSON, for extras: numbers, strings, tokens, asset paths, vectors, matrices, arrays of them and
 /// dictionaries.
-fn json_of(v: &sdf::Value) -> Option<Value> {
-    use sdf::Value as V;
+fn json_of(v: &vt::Value) -> Option<Value> {
+    use vt::Value as V;
     let h = |x: gf::f16| x.to_f32();
     Some(match v {
         V::Bool(b) => json!(b),
@@ -2975,26 +2991,26 @@ fn json_of(v: &sdf::Value) -> Option<Value> {
 }
 
 /// Token values (a `token[]`, or `string[]`).
-fn tokens(v: Option<sdf::Value>) -> Vec<String> {
+fn tokens(v: Option<vt::Value>) -> Vec<String> {
     match v {
-        Some(sdf::Value::TokenVec(v)) => v.iter().map(|t| t.as_str().to_owned()).collect(),
-        Some(sdf::Value::StringVec(v)) => v,
+        Some(vt::Value::TokenVec(v)) => v.iter().map(|t| t.as_str().to_owned()).collect(),
+        Some(vt::Value::StringVec(v)) => v,
         _ => Vec::new(),
     }
 }
 
-fn matrices(v: Option<sdf::Value>) -> Vec<gf::Matrix4d> {
+fn matrices(v: Option<vt::Value>) -> Vec<gf::Mat4d> {
     match v {
-        Some(sdf::Value::Matrix4dVec(v)) => v,
+        Some(vt::Value::Matrix4dVec(v)) => v,
         _ => Vec::new(),
     }
 }
 
 /// Two numbers, as a clipping range is.
-fn pair(v: &sdf::Value) -> Option<[f64; 2]> {
+fn pair(v: &vt::Value) -> Option<[f64; 2]> {
     match v {
-        sdf::Value::Vec2f(p) => Some([f64::from(p.x), f64::from(p.y)]),
-        sdf::Value::Vec2d(p) => Some([p.x, p.y]),
+        vt::Value::Vec2f(p) => Some([f64::from(p.x), f64::from(p.y)]),
+        vt::Value::Vec2d(p) => Some([p.x, p.y]),
         _ => None,
     }
 }
@@ -3229,17 +3245,19 @@ impl Tess {
     }
 }
 
-/// The material bound to `prim` (directly or through a parent), if any.
+/// The material bound to `prim` (directly or through a parent), if any. Bindings count on prims without
+/// `MaterialBindingAPI` applied too, as many files leave it out.
 fn bound(prim: &usd::Prim) -> Option<sdf::Path> {
     MaterialBindingAPI::from_prim_unchecked(prim.clone())
-        .compute_bound_material("")
+        .resolve_binding("", true, &mut BindingCache::default())
         .ok()
         .flatten()
+        .map(|b| b.material_path().clone())
 }
 
 /// A point instancer's placement of one instance: scale, then orientation (w, x, y, z), then translation, as
 /// row vectors compose.
-fn instance_matrix(s: [f32; 3], q: [f32; 4], t: [f32; 3]) -> gf::Matrix4d {
+fn instance_matrix(s: [f32; 3], q: [f32; 4], t: [f32; 3]) -> gf::Mat4d {
     let len = q.iter().map(|c| f64::from(*c).powi(2)).sum::<f64>().sqrt();
     let [w, x, y, z] = if len > 0.0 {
         q.map(|c| f64::from(c) / len)
@@ -3248,7 +3266,7 @@ fn instance_matrix(s: [f32; 3], q: [f32; 4], t: [f32; 3]) -> gf::Matrix4d {
     };
     // The rotation for column vectors, column-major; row vectors take its transpose.
     let r = quat::matrix([x, y, z, w]);
-    let mut m = gf::Matrix4d::IDENTITY;
+    let mut m = gf::Mat4d::IDENTITY;
     for row in 0..3 {
         // USD matrices are row vectors, so row `row` of the transform is column `row` of `r`.
         for col in 0..3 {
@@ -3297,35 +3315,35 @@ fn unit(n: [f64; 3], flip: bool) -> [f32; 3] {
     vec3::unit_or(n, [0.0, 1.0, 0.0]).map(f32_of)
 }
 
-fn vec3s(v: sdf::Value) -> Option<Vec<[f32; 3]>> {
+fn vec3s(v: vt::Value) -> Option<Vec<[f32; 3]>> {
     Some(match v {
-        sdf::Value::Vec3fVec(v) => v.into_iter().map(|p| [p.x, p.y, p.z]).collect(),
-        sdf::Value::Vec3dVec(v) => v.into_iter().map(|p| [p.x, p.y, p.z].map(f32_of)).collect(),
-        sdf::Value::Vec3hVec(v) => v
+        vt::Value::Vec3fVec(v) => v.into_iter().map(|p| [p.x, p.y, p.z]).collect(),
+        vt::Value::Vec3dVec(v) => v.into_iter().map(|p| [p.x, p.y, p.z].map(f32_of)).collect(),
+        vt::Value::Vec3hVec(v) => v
             .into_iter()
             .map(|p| [p.x.to_f32(), p.y.to_f32(), p.z.to_f32()])
             .collect(),
-        sdf::Value::Vec3f(p) => vec![[p.x, p.y, p.z]],
-        sdf::Value::Vec3d(p) => vec![[p.x, p.y, p.z].map(f32_of)],
+        vt::Value::Vec3f(p) => vec![[p.x, p.y, p.z]],
+        vt::Value::Vec3d(p) => vec![[p.x, p.y, p.z].map(f32_of)],
         _ => return None,
     })
 }
 
-fn vec2s(v: sdf::Value) -> Option<Vec<[f32; 2]>> {
+fn vec2s(v: vt::Value) -> Option<Vec<[f32; 2]>> {
     Some(match v {
-        sdf::Value::Vec2fVec(v) => v.into_iter().map(|p| [p.x, p.y]).collect(),
-        sdf::Value::Vec2dVec(v) => v.into_iter().map(|p| [p.x, p.y].map(f32_of)).collect(),
-        sdf::Value::Vec2hVec(v) => v.into_iter().map(|p| [p.x.to_f32(), p.y.to_f32()]).collect(),
+        vt::Value::Vec2fVec(v) => v.into_iter().map(|p| [p.x, p.y]).collect(),
+        vt::Value::Vec2dVec(v) => v.into_iter().map(|p| [p.x, p.y].map(f32_of)).collect(),
+        vt::Value::Vec2hVec(v) => v.into_iter().map(|p| [p.x.to_f32(), p.y.to_f32()]).collect(),
         _ => return None,
     })
 }
 
 /// Four-component values; three-component ones (a color without alpha) get a fourth of 1.
-fn vec4s(v: sdf::Value) -> Option<Vec<[f32; 4]>> {
+fn vec4s(v: vt::Value) -> Option<Vec<[f32; 4]>> {
     Some(match v {
-        sdf::Value::Vec4fVec(v) => v.into_iter().map(|p| [p.x, p.y, p.z, p.w]).collect(),
-        sdf::Value::Vec4dVec(v) => v.into_iter().map(|p| [p.x, p.y, p.z, p.w].map(f32_of)).collect(),
-        sdf::Value::Vec4hVec(v) => v
+        vt::Value::Vec4fVec(v) => v.into_iter().map(|p| [p.x, p.y, p.z, p.w]).collect(),
+        vt::Value::Vec4dVec(v) => v.into_iter().map(|p| [p.x, p.y, p.z, p.w].map(f32_of)).collect(),
+        vt::Value::Vec4hVec(v) => v
             .into_iter()
             .map(|p| [p.x.to_f32(), p.y.to_f32(), p.z.to_f32(), p.w.to_f32()])
             .collect(),
@@ -3334,65 +3352,65 @@ fn vec4s(v: sdf::Value) -> Option<Vec<[f32; 4]>> {
 }
 
 /// Tangents: a 4-vector's w is its handedness; a 3-vector gets a w of 0, handedness unknown.
-fn tangent4s(v: sdf::Value) -> Option<Vec<[f32; 4]>> {
+fn tangent4s(v: vt::Value) -> Option<Vec<[f32; 4]>> {
     match v {
-        v @ (sdf::Value::Vec4fVec(_) | sdf::Value::Vec4dVec(_) | sdf::Value::Vec4hVec(_)) => vec4s(v),
+        v @ (vt::Value::Vec4fVec(_) | vt::Value::Vec4dVec(_) | vt::Value::Vec4hVec(_)) => vec4s(v),
         v => Some(vec3s(v)?.into_iter().map(|[x, y, z]| [x, y, z, 0.0]).collect()),
     }
 }
 
 /// Numbers in double precision, as knots want.
-fn doubles(v: sdf::Value) -> Option<Vec<f64>> {
+fn doubles(v: vt::Value) -> Option<Vec<f64>> {
     Some(match v {
-        sdf::Value::DoubleVec(v) => v,
-        sdf::Value::FloatVec(v) => v.into_iter().map(f64::from).collect(),
-        sdf::Value::HalfVec(v) => v.into_iter().map(|h| f64::from(h.to_f32())).collect(),
+        vt::Value::DoubleVec(v) => v,
+        vt::Value::FloatVec(v) => v.into_iter().map(f64::from).collect(),
+        vt::Value::HalfVec(v) => v.into_iter().map(|h| f64::from(h.to_f32())).collect(),
         _ => return None,
     })
 }
 
-fn double2s(v: sdf::Value) -> Option<Vec<[f64; 2]>> {
+fn double2s(v: vt::Value) -> Option<Vec<[f64; 2]>> {
     Some(match v {
-        sdf::Value::Vec2dVec(v) => v.into_iter().map(|p| [p.x, p.y]).collect(),
-        sdf::Value::Vec2fVec(v) => v.into_iter().map(|p| [p.x, p.y].map(f64::from)).collect(),
+        vt::Value::Vec2dVec(v) => v.into_iter().map(|p| [p.x, p.y]).collect(),
+        vt::Value::Vec2fVec(v) => v.into_iter().map(|p| [p.x, p.y].map(f64::from)).collect(),
         _ => return None,
     })
 }
 
-fn floats(v: sdf::Value) -> Option<Vec<f32>> {
+fn floats(v: vt::Value) -> Option<Vec<f32>> {
     Some(match v {
-        sdf::Value::FloatVec(v) => v,
-        sdf::Value::DoubleVec(v) => v.into_iter().map(f32_of).collect(),
-        sdf::Value::HalfVec(v) => v.into_iter().map(openusd::gf::f16::to_f32).collect(),
-        sdf::Value::Float(x) => vec![x],
-        sdf::Value::Double(x) => vec![f32_of(x)],
+        vt::Value::FloatVec(v) => v,
+        vt::Value::DoubleVec(v) => v.into_iter().map(f32_of).collect(),
+        vt::Value::HalfVec(v) => v.into_iter().map(openusd::gf::f16::to_f32).collect(),
+        vt::Value::Float(x) => vec![x],
+        vt::Value::Double(x) => vec![f32_of(x)],
         _ => return None,
     })
 }
 
 /// Quaternions as (w, x, y, z).
-fn quats(v: sdf::Value) -> Option<Vec<[f32; 4]>> {
+fn quats(v: vt::Value) -> Option<Vec<[f32; 4]>> {
     Some(match v {
-        sdf::Value::QuathVec(v) => v
+        vt::Value::QuathVec(v) => v
             .into_iter()
             .map(|q| [q.w.to_f32(), q.x.to_f32(), q.y.to_f32(), q.z.to_f32()])
             .collect(),
-        sdf::Value::QuatfVec(v) => v.into_iter().map(|q| [q.w, q.x, q.y, q.z]).collect(),
+        vt::Value::QuatfVec(v) => v.into_iter().map(|q| [q.w, q.x, q.y, q.z]).collect(),
         _ => return None,
     })
 }
 
-fn ints(v: Option<sdf::Value>) -> Vec<i32> {
+fn ints(v: Option<vt::Value>) -> Vec<i32> {
     match v {
-        Some(sdf::Value::IntVec(v)) => v,
+        Some(vt::Value::IntVec(v)) => v,
         _ => Vec::new(),
     }
 }
 
-fn int64s(v: Option<sdf::Value>) -> Vec<i64> {
+fn int64s(v: Option<vt::Value>) -> Vec<i64> {
     match v {
-        Some(sdf::Value::Int64Vec(v)) => v,
-        Some(sdf::Value::IntVec(v)) => v.into_iter().map(i64::from).collect(),
+        Some(vt::Value::Int64Vec(v)) => v,
+        Some(vt::Value::IntVec(v)) => v.into_iter().map(i64::from).collect(),
         _ => Vec::new(),
     }
 }
@@ -3629,7 +3647,7 @@ impl ar::Resolver for MemResolver {
         Ok(Box::new(io::Cursor::new(bytes)))
     }
 
-    fn get_modification_timestamp(&self, _: &str, _: &ar::ResolvedPath) -> Option<std::time::SystemTime> {
+    fn modification_timestamp(&self, _: &str, _: &ar::ResolvedPath) -> Option<std::time::SystemTime> {
         None
     }
 
